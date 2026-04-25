@@ -38,21 +38,18 @@ state below. If your initial instinct overlaps ≥ 2 techniques tags
 with the last 3 committed work nodes, **the framework prefers you
 switch to something different**. "Different" means:
 
-- a method **family** that hasn't appeared yet — e.g. if the graph has
-  only `uniform_quant` / `nf4_codebook` + `huffman`, consider:
-  vector quantization, **product quantization**, predictive / delta
-  coding, learned codebooks (k-means on input), transform coding (DCT
-  / Hadamard before quant), structured sparsity, **double quantization
-  of block scales** (the QLoRA insight), per-head / per-channel
-  scaling, etc.
-- OR a previously-unused **structural axis** — e.g. blockwise quant
-  always uses `block_size=64` and `fp16` scales, so try `block_size ∈
-  {16, 32, 128}` or `bfloat16` / `fp8` scales.
+- a method **family** that hasn't appeared yet — read the seed paper
+  pool and ask which broad approaches are still un-tried, then pick
+  the one with the cleanest mapping to spec.md's metric axes.
+- OR a previously-unused **structural axis** — re-read every prior
+  work-node's `meta.json` and look for a hyperparameter or a
+  preprocessing step that has been silently fixed across all of
+  them; varying that fixed thing is often a cheap win.
 
-A "safe" merge that just stacks two existing techniques (e.g.
-`bitX_quant + huffman`) is **fine but underwhelming** if every prior
-merge already does this. Prefer a propose_work that explores a fresh
-axis.
+A "safe" merge that just stacks two existing techniques is **fine but
+underwhelming** if several prior merges already follow the same
+pattern. Prefer a propose_work that explores a fresh axis when the
+existing merge family is saturated.
 
 It is acceptable to fail. A high-variance node that crashes is more
 informative than the 4th near-duplicate of an existing pattern. Lean
@@ -112,16 +109,16 @@ chosen paper, the `version_index` MUST equal `<<ASSIGNED_N>>`):
   "version_index": <<ASSIGNED_N>>,
   "parents": [],
   "action": "add_paper",
-  "title": "Per-Block Scaled Quantization for KV-Cache Compression",
-  "authors": ["Jane Smith", "Bob Lee"],
-  "year": 2024,
-  "source": "arxiv:2405.01234",
-  "url": "https://arxiv.org/abs/2405.01234",
-  "venue": "arxiv preprint",
-  "num_key_ideas": 4,
-  "rationale": "Fills the blockwise-vs-tensorwise gap our current paper pool lacks.",
-  "techniques": ["blockwise_quant", "kv_cache"],
-  "created_at": "2026-04-25T12:00:00+00:00"
+  "title": "<paper title>",
+  "authors": ["<author1>", "<author2>"],
+  "year": <year>,
+  "source": "<arxiv id or doi or stable URL>",
+  "url": "<canonical URL>",
+  "venue": "<conference / journal / preprint server>",
+  "num_key_ideas": <int matching key_idea bullet count>,
+  "rationale": "<one short sentence: which gap in the graph this fills>",
+  "techniques": ["<task-relevant tag>", "<task-relevant tag>"],
+  "created_at": "<ISO8601 UTC>"
 }
 ```
 
@@ -157,8 +154,8 @@ parents may be `[]`, but that is unusual after the bootstrap phase.
   "node_type": "work",
   "version_index": <<ASSIGNED_N>>,
   "parents": [
-    {"node_id": "p2_smoothquant", "relation": "implements"},
-    {"node_id": "w3_baseline",    "relation": "extends"}
+    {"node_id": "p<X>_<paper_tag>", "relation": "implements"},
+    {"node_id": "w<Y>_<work_tag>",  "relation": "extends"}
   ],
   "action": "propose_work",
   "direction": "<one short phrase: what is being attempted>",
@@ -189,8 +186,8 @@ nodes as `cites`.
   "node_type": "work",
   "version_index": <<ASSIGNED_N>>,
   "parents": [
-    {"node_id": "w5_smoothquant", "relation": "extends"},
-    {"node_id": "w7_low_rank",    "relation": "extends"}
+    {"node_id": "w<X>_<work_tag_a>", "relation": "extends"},
+    {"node_id": "w<Y>_<work_tag_b>", "relation": "extends"}
   ],
   "action": "merge_works",
   "direction": "...",
@@ -254,8 +251,8 @@ relates to the parent node(s).
 
 ## Method
 Plain-language description of what the implementation does. Reference
-parent nodes by id ("we extend `w3_baseline` by …", "implements the
-core idea from `p2_smoothquant`"). Code blocks ≤ ~10 lines; cite
+parent nodes by id (e.g. "we extend `w<Y>_<tag>` by …",
+"implements the core idea from `p<X>_<tag>`"). Code blocks ≤ ~10 lines; cite
 `code/run.py` for full source.
 
 ## Setup

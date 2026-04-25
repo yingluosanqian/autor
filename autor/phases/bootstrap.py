@@ -114,59 +114,41 @@ class BootstrapReport:
 
 
 def _audit_data_prep(task_dir: Path) -> list[str]:
-    """Verify the data sub-phase output is structurally correct."""
+    """Framework-level audit of data prep: only generic structural checks.
+
+    Task-specific contract validation (which files must exist, what
+    dtype / shape / value-domain constraints apply) lives in the
+    reviewer prompt + spec.md sec 8a, not here.
+
+    Generic invariants this audit enforces:
+      - `data/` directory exists
+      - `data/manifest.json` exists and is valid JSON
+      - `manifest.json` has a non-empty `rationale` field
+    Anything else is the reviewer's job.
+    """
     errors: list[str] = []
     data_dir = task_dir / "data"
     if not data_dir.is_dir():
         errors.append("data/ directory not created")
         return errors
-    for f in ("prepare.py", "kv_truth.pt", "manifest.json"):
-        if not (data_dir / f).is_file():
-            errors.append(f"data/{f} missing")
-    if errors:
+    manifest_path = data_dir / "manifest.json"
+    if not manifest_path.is_file():
+        errors.append("data/manifest.json missing")
         return errors
-
     try:
-        manifest = json.loads((data_dir / "manifest.json").read_text())
+        manifest = json.loads(manifest_path.read_text())
     except json.JSONDecodeError as e:
         errors.append(f"data/manifest.json invalid JSON: {e}")
         return errors
-
-    required = {
-        "model", "prompt", "x_fp32_numel", "fp8_max", "scale", "rationale",
-    }
-    missing = required - set(manifest.keys())
-    if missing:
-        errors.append(f"data/manifest.json missing keys: {sorted(missing)}")
-
-    # Spot-check kv_truth.pt is loadable, has expected dict keys, plausible shapes.
-    try:
-        import torch  # noqa: PLC0415
-        gt = torch.load(data_dir / "kv_truth.pt", weights_only=False)
-    except Exception as e:  # broad: torch.load can fail many ways
-        errors.append(f"data/kv_truth.pt not loadable: {e}")
+    if not isinstance(manifest, dict):
+        errors.append("data/manifest.json must be a JSON object")
         return errors
-
-    if not isinstance(gt, dict):
-        errors.append("data/kv_truth.pt is not a dict")
-        return errors
-
-    for k in ("x_fp32", "x_fp8", "scale"):
-        if k not in gt:
-            errors.append(f"data/kv_truth.pt missing key {k!r}")
-    if errors:
-        return errors
-
-    x_fp32 = gt["x_fp32"]
-    if str(x_fp32.dtype) != "torch.float32":
-        errors.append(f"x_fp32.dtype is {x_fp32.dtype}, expected torch.float32")
-    if not (1_000_000 <= x_fp32.numel() <= 100_000_000):
+    rationale = manifest.get("rationale")
+    if not isinstance(rationale, str) or len(rationale.strip()) < 10:
         errors.append(
-            f"x_fp32.numel() = {x_fp32.numel()} not in [1e6, 1e8] budget range"
+            "data/manifest.json must include a non-trivial 'rationale' field "
+            "(≥ 10 chars) describing the protocol decisions"
         )
-    if x_fp32.numel() and x_fp32.std().item() <= 0:
-        errors.append("x_fp32 has zero variance — synthetic constant tensor?")
-
     return errors
 
 
@@ -192,6 +174,16 @@ def _audit_paper_subphase_min(task_dir: Path, min_papers: int = 3) -> list[str]:
 
 
 def _audit_simple_baseline(task_dir: Path) -> list[str]:
+    """Framework-level audit of the simple-baseline work node.
+
+    Generic invariants only:
+      - exactly 1 work node with provenance="simple_baseline"
+      - has code/ dir, report.md, report_metrics.json, meta.json
+      - report_metrics.json keys match spec frontmatter, values numeric
+
+    Task-specific sanity (e.g. "metric X must be > 0 because of Y")
+    lives in the reviewer prompt + spec.md sec 8c, not here.
+    """
     errors: list[str] = []
     records = scan_nodes(task_dir)
     simple = [
@@ -205,7 +197,7 @@ def _audit_simple_baseline(task_dir: Path) -> list[str]:
         )
         return errors
     nd = task_dir / "nodes" / simple[0].node_id
-    for f in ("report.md", "report_metrics.json", "compressed.bin"):
+    for f in ("report.md", "report_metrics.json", "meta.json"):
         if not (nd / f).is_file():
             errors.append(f"{simple[0].node_id}: missing {f}")
     if not (nd / "code").is_dir():
@@ -227,12 +219,6 @@ def _audit_simple_baseline(task_dir: Path) -> list[str]:
                 errors.append(
                     f"{simple[0].node_id}: report_metrics.json[{k!r}] not numeric"
                 )
-        # Sanity: mae must be > 0 (fp32-domain comparison includes quant loss).
-        if isinstance(m.get("mean_abs_err"), (int, float)) and m["mean_abs_err"] <= 0:
-            errors.append(
-                f"{simple[0].node_id}: mean_abs_err={m['mean_abs_err']!r} ≤ 0; "
-                f"likely compared FP8 elements rather than FP32 values"
-            )
     return errors
 
 

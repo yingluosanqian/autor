@@ -240,42 +240,16 @@ def test_spec_phase(tmp: Path):
     print(f"  read_metric_names → {metric_names}")
 
 
-def _write_mock_kv_truth(data_dir: Path) -> None:
-    """Write a tiny but contract-valid kv_truth.pt + manifest + prepare.py."""
-    import torch
+def _write_mock_data_artefact(data_dir: Path) -> None:
+    """Write the minimum data/ structure the framework's generic audit needs.
+
+    Framework-level audit only checks: data/ exists, data/manifest.json
+    is valid JSON with a rationale ≥ 10 chars. Anything task-specific
+    (file formats, dtype, shapes) is the LLM-reviewer's job per
+    spec.md sec 8a, which we do not exercise in this mock."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    # 1024×1024 = 1_048_576 elements, just over the 1e6 floor
-    torch.manual_seed(0)
-    x_fp32 = torch.randn(1024, 1024, dtype=torch.float32)
-    # Inject a few outliers to make max/std ratio exceed 5
-    x_fp32.view(-1)[:8] = 50.0
-    scale = float(x_fp32.abs().max() / 448.0)
-    x_fp8 = (x_fp32 / scale).to(torch.float8_e4m3fn)
-    torch.save(
-        {
-            "x_fp32": x_fp32, "x_fp8": x_fp8, "scale": scale,
-            "shape": tuple(x_fp32.shape), "source": "mock",
-        },
-        data_dir / "kv_truth.pt",
-    )
-    (data_dir / "prepare.py").write_text(
-        "# mock prepare.py — actually does not download anything; "
-        "real bootstrap would call model.from_pretrained\n"
-        "from transformers import AutoModelForCausalLM\n"  # cosmetic, audit reads source
-        "import torch\nimport numpy\n"
-    )
     (data_dir / "manifest.json").write_text(json.dumps({
-        "model": "mock/tiny", "model_revision": "n/a", "prompt": "mock prompt",
-        "n_input_tokens": 16, "layers_dumped": [0], "heads_dumped": "all",
-        "k_or_v": "k", "dtype_in_model": "fp16",
-        "x_fp32_shape": list(x_fp32.shape),
-        "x_fp32_numel": int(x_fp32.numel()),
-        "fp8_quant_scheme": "per_tensor_symmetric_e4m3", "fp8_max": 448.0,
-        "scale": scale, "rng_seed": 0,
-        "rationale": (
-            "mock data prep for testing — preserves outlier structure via "
-            "explicit outlier injection so audit's max/std sanity passes"
-        ),
+        "rationale": "mock manifest for unit testing the framework audit only",
     }))
 
 
@@ -291,7 +265,7 @@ def test_bootstrap_phase(tmp: Path):
 
     # Sub-phase 1: data prep
     def w_data(cwd: Path, prompt: str) -> str:
-        _write_mock_kv_truth(cwd / "data")
+        _write_mock_data_artefact(cwd / "data")
         return "data prepared"
 
     # Sub-phase 2: papers
@@ -357,10 +331,13 @@ def test_bootstrap_phase(tmp: Path):
     # to every new worker session, but each consumes the script in
     # order → first sub-phase's worker pops w_data, second pops w_papers,
     # etc. Reviewer sessions independently pop r_pass each time.
+    # Tiny budget (0.001s) so the SOTA loop exits after the first port
+    # commits (existing_ports ≥ sota_min and remaining ≤ 0). Without this,
+    # fast mocks burn through the worker_script with no useful work.
     br = bootstrap.run(
         tmp, max_retries=3, model=None,
         worker_timeout_sec=10, reviewer_timeout_sec=10,
-        total_budget_sec=60, sota_min=1,
+        total_budget_sec=0.001, sota_min=1,
     )
     assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
     print(f"  phases run: {[p.name for p in br.phases]}")
@@ -368,7 +345,8 @@ def test_bootstrap_phase(tmp: Path):
     assert_true(len(br.seeded_papers) >= 3, "≥3 papers seeded")
     assert_true(len(br.seeded_work) >= 2, "≥2 work nodes (simple + port)")
     assert_true((tmp / "dashboard.md").is_file(), "dashboard.md regenerated")
-    assert_true((tmp / "data" / "kv_truth.pt").is_file(), "data/kv_truth.pt exists")
+    assert_true((tmp / "data" / "manifest.json").is_file(),
+                "data/manifest.json exists (framework-level data audit passed)")
 
 
 def test_bootstrap_audit_catches_missing_metrics(tmp: Path):
@@ -379,7 +357,7 @@ def test_bootstrap_audit_catches_missing_metrics(tmp: Path):
     if (tmp / "data").exists():
         shutil.rmtree(tmp / "data")
     write_spec(tmp)
-    _write_mock_kv_truth(tmp / "data")
+    _write_mock_data_artefact(tmp / "data")
     # 3 papers (one with baseline_candidate purpose)
     for n, tag in [(0, "kivi"), (1, "kvquant"), (2, "qlora")]:
         write_paper(tmp, n, tag)

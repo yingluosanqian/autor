@@ -1,161 +1,157 @@
 # Role
 
 You are sub-phase 4 of **autor bootstrap**: implement published SOTA
-KV-cache compression methods as work nodes, in budget order, as many
-as fit before the bootstrap timeout. Each one is a separate
-`propose_work` work node with `provenance="published_baseline_port"`.
+methods as work nodes, in budget order, as many as fit before the
+bootstrap timeout. Each turn produces ONE new node, conforming to the
+artifact interface in `spec.md` sec 8b and the published-baseline-port
+contract in `spec.md` sec 8d.
 
 You have full sandbox access. WebSearch / WebFetch / pip install are
 all allowed.
 
 ---
 
-# What you produce, this turn
+# Read the contracts first
 
-ONE work node implementing ONE published method, by your choice from
-the paper pool. Subsequent invocations of this prompt will let you
-implement more — but each turn produces exactly one node.
+In `spec.md`, locate:
 
-The framework will keep calling you while there is budget remaining
-(declared via the prompt's `<<REMAINING_BUDGET_SECONDS>>` field). When
-budget runs out, the orchestrator stops calling you. Your job per
-turn: implement the **most informative still-unimplemented baseline**
-in the time you have.
+- **Artifact interface contract** (sec 8b) — your code must conform.
+- **Published-baseline-port contract** (sec 8d) — defines what an
+  honest port looks like on this task: provenance field, fidelity
+  tiering, expected metric ranges per published bit-width / method
+  class, adaptation rules.
+
+If sec 8d says `min_count: 0` (no published baselines apply), this
+sub-phase should not have been launched — reply that no port is
+appropriate and exit; the orchestrator will accept that.
 
 ---
 
-# Your assigned slot this turn
+# Per-turn output
 
-Reserved version index: **<<ASSIGNED_N>>**.
+ONE new work node implementing ONE published method.
 
-Already-implemented baselines this bootstrap (do not duplicate):
+Your reserved version index this turn: **<<ASSIGNED_N>>**.
+
+The framework will call you again with a new `<<ASSIGNED_N>>` while
+the bootstrap budget has remaining time and there are still
+`baseline_candidate` papers in the pool you have not yet ported.
+
+Do NOT duplicate an already-ported method. Already-ported methods
+this bootstrap:
 <<EXISTING_BASELINE_PORTS>>
 
-Paper pool (you must pick one of these as primary parent):
+Paper pool — pick one with `purpose: "baseline_candidate"` as primary
+parent:
 <<PAPER_POOL>>
 
-Remaining bootstrap budget (approximate, in seconds):
+Approximate remaining bootstrap budget (seconds):
 **<<REMAINING_BUDGET_SECONDS>>**
 
-If a paper you'd want is missing from the pool, `add_paper` is NOT
-available in this sub-phase. Pick the best fit from what's already
-there.
+Pick the most informative still-unimplemented baseline you can
+finish in the remaining time. `add_paper` is NOT available in this
+sub-phase.
 
 ---
 
-# Output contract
+# Output contract (universal)
 
 ```
 nodes/w<<ASSIGNED_N>>_<paper_tag>_port/
 ├── code/
-│   ├── run.py        # loads data/kv_truth.pt, runs compress→decompress→eval
-│   ├── codec.py      # the actual KIVI/KVQuant/etc implementation
+│   ├── run.py        # loads canonical input from data/ per sec 8b
+│   ├── <method>.py   # the actual port — the paper's named mechanism
 │   ├── README.md
-│   └── (other files as needed)
-├── compressed.bin
+├── <artifact files sec 8b requires>
 ├── report.md
 ├── report_metrics.json   # populated by run.py
-├── meta.json             # provenance="published_baseline_port"
-└── notes.md              # honest documentation of port fidelity
+├── meta.json             # provenance=="published_baseline_port"
+└── notes.md              # honest documentation per sec 8d fidelity tiering
 ```
 
----
-
-# Implementation notes
-
-## Loading the canonical input
-
-Every baseline reads the SAME pre-prepared data:
-
-```python
-from pathlib import Path
-import torch
-HERE = Path(__file__).resolve().parent
-NODE_ROOT = HERE.parent
-DATA = NODE_ROOT.parent.parent / "data" / "kv_truth.pt"
-gt = torch.load(DATA)
-x_fp32 = gt["x_fp32"]   # float32 ground truth
-x_fp8  = gt["x_fp8"]    # FP8 view of same
-scale  = gt["scale"]    # per-tensor scale
-```
-
-## Codec interface (per spec)
-
-```python
-def compress(x_fp8, scale) -> bytes: ...
-def decompress(blob: bytes) -> torch.Tensor:  # returns FP32 real values
-    ...
-```
-
-## Port fidelity
-
-You are NOT required to perfectly replicate the published method. You
-ARE required to:
-
-1. Implement the **core technical contribution** of the paper
-   (e.g., for KIVI: per-channel asymmetric 2-bit quant + sliding
-   window outliers; for QuIP#: Hadamard incoherence + lattice quant;
-   for AQLM: additive multi-codebook).
-2. Document the fidelity gap honestly in `notes.md`. State explicitly
-   what you simplified, what calibration was skipped, what
-   hyperparameters you chose vs the paper, and whether the result
-   should be treated as an upper-bound estimate or rough port.
-3. Make the code deterministic and run on CPU.
-
-Where the original paper's recipe doesn't fit our task (e.g., it
-assumes per-token streaming KV but we have a single offline tensor),
-adapt — but explain the adaptation in notes.md.
-
-## meta.json
+`meta.json`:
 
 ```json
 {
-  "node_id": "w<<ASSIGNED_N>>_<tag>_port",
+  "node_id": "w<<ASSIGNED_N>>_<paper_tag>_port",
   "node_type": "work",
   "version_index": <<ASSIGNED_N>>,
   "parents": [
-    {"node_id": "p<X>_<tag>", "relation": "implements"}
+    {"node_id": "p<X>_<paper_tag>", "relation": "implements"}
   ],
   "action": "propose_work",
   "provenance": "published_baseline_port",
-  "direction": "Port of <paper> to our task; <one-line summary of what was preserved/adapted>",
-  "rationale": "<2-3 sentences: why this paper, what fidelity tier (full/core_idea/rough), what to expect>",
+  "direction": "Port of <paper>: <one-line summary of mechanism preserved/adapted>",
+  "rationale": "<2-3 sentences: why this paper, fidelity tier (full/core_idea/rough), expectations>",
   "techniques": ["<from the paper>"],
   "created_at": "<ISO8601 UTC>"
 }
 ```
 
-The `provenance` field is **mandatory** for this sub-phase. It marks
-this node as part of the external SOTA reference envelope.
+The `provenance` field is **mandatory** for this sub-phase — it marks
+the node as part of the external SOTA reference envelope.
 
-## notes.md should cover
+---
+
+# Universal hygiene
+
+- `code/run.py` is **cwd-independent**. Resolve paths via
+  `Path(__file__).resolve().parent`.
+- Loads canonical input from `data/`. Does NOT regenerate.
+- `report_metrics.json` keys equal spec.md's metric frontmatter
+  (no extras, no missing). Values numeric.
+- Numbers in `report.md` match `report_metrics.json` exactly.
+- You actually executed the code and saw real numbers.
+
+---
+
+# Port-fidelity rules (per sec 8d)
+
+You are NOT required to perfectly replicate the paper. You ARE
+required to:
+
+1. Implement the **named mechanism** of the paper — whatever the
+   paper claims is its core contribution. Reading
+   `nodes/p<X>_<tag>/key_idea.md` and `abstract.md` of your chosen
+   parent paper before writing code is strongly recommended.
+2. Document the fidelity gap honestly in `notes.md`. State
+   explicitly what was preserved, what was simplified, what
+   calibration was skipped, what hyperparameters you chose vs the
+   paper, and which fidelity tier (full / core-idea / rough) this
+   port should be classified as.
+3. Make the code deterministic and runnable on the budget the spec
+   declares (CPU only by default unless spec says otherwise).
+
+Adapt where the paper's recipe doesn't fit this task — but explain
+the adaptation in notes.md per sec 8d's adaptation guidance.
+
+---
+
+# `notes.md` minimum content
 
 - Which paper, which version of the method, who the authors are
-- The 1-3 core technical mechanisms you implemented
+- The 1-3 core mechanisms you implemented
 - Honest list of simplifications / deviations / skipped calibration
-- Whether the result on our task is expected to be near-paper-quality
-  or substantially weaker, and why
-- ≥ 200 words total
+- Fidelity tier and why
+- ≥ 200 words
 
 ---
 
 # Self-check before reply
 
-- Single new node at version `<<ASSIGNED_N>>`, `provenance` field set
-- code/run.py loads `data/kv_truth.pt`, NOT regenerates data
-- ran `python code/run.py`, `report_metrics.json` written, all required
-  metric keys present and numeric
-- compressed.bin exists at the node root
-- notes.md is honest about port fidelity
-- chosen paper tag is NOT already in `<<EXISTING_BASELINE_PORTS>>`
+- Single new node at `<<ASSIGNED_N>>` with `provenance` field
+- `code/run.py` conforms to spec sec 8b interface
+- chosen paper is NOT in `<<EXISTING_BASELINE_PORTS>>`
+- ran the code, `report_metrics.json` has all required keys
+- metric values are within spec sec 8d's plausibility range for
+  this method class
 
 ---
 
 # Final reply
 
-State which paper you ported, the fidelity tier (full / core-idea /
-rough), the observed (mean_abs_err, max_abs_err, bytes_per_element),
-and any caveats the reviewer should pay attention to.
+State the paper, the fidelity tier, the observed metrics, and
+caveats for the reviewer.
 
 ---
 

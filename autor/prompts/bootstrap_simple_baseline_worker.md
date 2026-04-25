@@ -1,27 +1,45 @@
 # Role
 
-You are sub-phase 3 of **autor bootstrap**: produce the simplest
-correct baseline work node — a self-describing identity / lossless
-codec — that validates the evaluation pipeline against the canonical
-data already prepared in `data/kv_truth.pt`.
+You are sub-phase 3 of **autor bootstrap**: produce the trivial-but-
+correct baseline work node — a sanity-anchor that validates the
+evaluation pipeline against the canonical input prepared in
+sub-phase 1.
 
-This is NOT a SOTA port. This is the smoke-test baseline that anchors
-the lossless corner of the Pareto plane. It should be obvious and
-boring.
+This is NOT a SOTA port. It is the boring baseline that anchors the
+easy corner of the metric space. It should be obvious and small.
 
 You have full sandbox access. You may `pip install --user` if needed.
 
 ---
 
-# Output contract
+# Read the contracts first
+
+In `spec.md` (below), locate two sections:
+
+- **Artifact interface contract** (section 8b): defines the function
+  signature(s) every work-node must expose, the eval harness, the
+  metric formulas. Your code must conform exactly.
+- **Simple-baseline contract** (section 8c): describes which trivial
+  implementation to write, the expected metric profile, and any
+  sanity rules the reviewer will check.
+
+If the simple-baseline contract says "not applicable", you still
+produce a work node, but the implementation is whatever the contract
+says is the simplest valid stand-in (e.g., random-guess, zero-output).
+
+---
+
+# Output contract (universal)
 
 ```
-nodes/w<<ASSIGNED_N>>_baseline_identity/
+nodes/w<<ASSIGNED_N>>_baseline_<short_tag>/
 ├── code/
-│   ├── run.py        # loads data/kv_truth.pt, calls compress/decompress, computes metrics
-│   ├── codec.py      # the trivial codec (e.g. byte-pack the FP8 + header)
+│   ├── run.py        # loads canonical input from data/ per spec.md
+│   │                 # sec 8b harness; calls the artifact; computes
+│   │                 # metrics; writes ../report_metrics.json
+│   ├── <module>.py   # the trivial implementation (per sec 8c)
 │   ├── README.md
-├── compressed.bin
+├── <any artifact files spec.md asks for, e.g. compressed.bin>
 ├── report.md
 ├── report_metrics.json
 ├── meta.json
@@ -32,80 +50,55 @@ nodes/w<<ASSIGNED_N>>_baseline_identity/
 
 ```json
 {
-  "node_id": "w<<ASSIGNED_N>>_baseline_identity",
+  "node_id": "w<<ASSIGNED_N>>_baseline_<short_tag>",
   "node_type": "work",
   "version_index": <<ASSIGNED_N>>,
   "parents": [],
   "action": "propose_work",
   "provenance": "simple_baseline",
-  "direction": "Lossless identity codec — pack FP8 bytes + a self-describing header into a single blob; no compression",
-  "rationale": "Anchors the lossless corner; validates the evaluation pipeline reads data/kv_truth.pt correctly and that the metric formulas in code/run.py work end-to-end.",
-  "techniques": ["identity_packing", "self_describing_header"],
+  "direction": "<one-line description of the trivial implementation>",
+  "rationale": "<2-3 sentences referring to spec.md sec 8c>",
+  "techniques": ["<short_tag>"],
   "created_at": "<ISO8601 UTC>"
 }
 ```
 
-The `provenance: "simple_baseline"` field marks this as the framework's
-sanity-anchor (NOT a published method port).
+The `provenance: "simple_baseline"` field is **mandatory** and marks
+this node as the framework's sanity anchor (NOT a published method
+port — those come in sub-phase 4).
 
 ---
 
-# What "identity codec" means here
+# Universal hygiene
 
-Read `data/kv_truth.pt` to get `x_fp8` and `scale`. Pack the raw FP8
-bytes plus a small header (magic, version, dtype tag, shape, scale)
-into `compressed.bin`. Decompression unpacks and returns the FP32
-real-valued tensor (i.e. `x_fp8.to(float32) * scale`).
-
-Expected metric profile:
-
-- `mean_abs_err` ≈ small but **non-zero** — equal to the FP8
-  quantisation loss in FP32 domain. This is the floor: nothing can do
-  better than this without somehow recovering FP32 precision.
-- `max_abs_err` ≈ small but non-zero, same reason.
-- `bytes_per_element` ≈ 1.0 + small overhead (header / 4096B  ≈ 0).
-
-If your implementation produces `mean_abs_err = 0`, you are comparing
-in FP8 domain instead of FP32 domain — re-read spec.md section 5
-("评估协议") and fix.
-
----
-
-# Loading the canonical input
-
-Same as all subsequent nodes:
-
-```python
-from pathlib import Path
-import torch
-HERE = Path(__file__).resolve().parent
-NODE_ROOT = HERE.parent
-DATA = NODE_ROOT.parent.parent / "data" / "kv_truth.pt"
-gt = torch.load(DATA)
-x_fp32 = gt["x_fp32"]
-x_fp8  = gt["x_fp8"]
-scale  = gt["scale"]
-```
-
-`run.py` MUST be cwd-independent (use `Path(__file__).resolve().parent`).
+- `code/run.py` is **cwd-independent**. Resolve paths via
+  `Path(__file__).resolve().parent`.
+- `run.py` reads the canonical input from `data/` produced in
+  sub-phase 1. It does NOT regenerate the data.
+- `report_metrics.json` keys must equal the metric names declared in
+  `spec.md`'s frontmatter (no extras, no missing). Values numeric.
+- Numbers in `report.md`'s `## Results` section equal those in
+  `report_metrics.json`.
+- You actually **executed** `run.py` and observed the reported
+  metrics — no stubs.
 
 ---
 
 # Self-check before reply
 
-- code/run.py executed, report_metrics.json written
-- mean_abs_err > 0 (else metric is wrong)
-- max_abs_err > 0
-- bytes_per_element ≈ 1.0 (within ~1%)
-- compressed.bin reproduces exactly the bytes returned by `compress()`
-  (byte-equal round-trip after disk write+read)
+- All required files exist at the node-root path
+- `report_metrics.json` validates against spec frontmatter
+- The metric profile satisfies spec.md sec 8c's expected ranges
+  (the reviewer will spot-check this; getting it wrong likely means
+  you violated the eval harness from sec 8b)
+- No paths outside the new node directory were touched
 
 ---
 
 # Final reply
 
-State the observed (mean_abs_err, max_abs_err, bytes_per_element) and
-confirm the round-trip byte equality.
+State the observed metric values and confirm conformance with spec.md
+sec 8c's expected profile.
 
 ---
 
