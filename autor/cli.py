@@ -41,8 +41,17 @@ def _abs_task_dir(task_root: Path, name: str) -> Path:
     return (task_root / name).resolve()
 
 
+_BINARY_FOR_BACKEND = {"claude": "claude", "codex": "codex"}
+
+
 def _preflight_backend() -> int:
-    """Verify the agent backend is callable. Print a friendly hint if not."""
+    """Verify at least one usable backend is on PATH.
+
+    - If `AUTOR_BACKEND` is set, exactly that backend's binary must be present.
+    - Otherwise, at least one of `claude` / `codex` must be present (random
+      selection picks among installed ones; we don't refuse to run just
+      because one is missing).
+    """
     forced = os.environ.get("AUTOR_BACKEND", "").strip().lower()
     if forced and forced not in ALL_BACKENDS:
         print(
@@ -50,16 +59,26 @@ def _preflight_backend() -> int:
             f"       Either unset it or set it to one of those values."
         )
         return 1
-    target = forced or BACKEND_CLAUDE
-    if target == BACKEND_CLAUDE:
-        if shutil.which("claude") is None:
+    if forced:
+        binary = _BINARY_FOR_BACKEND[forced]
+        if shutil.which(binary) is None:
             print(
-                "ERROR: `claude` binary not found on PATH.\n"
-                "       autor's default backend is the Claude Code CLI. Install it from\n"
-                "         https://docs.anthropic.com/en/docs/claude-code\n"
-                "       or set AUTOR_BACKEND to a different supported backend.\n"
+                f"ERROR: AUTOR_BACKEND={forced!r} but `{binary}` not on PATH.\n"
+                f"       Install the CLI or unset AUTOR_BACKEND to fall back to "
+                f"another backend.\n"
             )
             return 1
+        return 0
+    # No env override — make sure at least one supported binary is reachable.
+    available = [b for b in ALL_BACKENDS if shutil.which(_BINARY_FOR_BACKEND[b])]
+    if not available:
+        print(
+            "ERROR: neither `claude` nor `codex` was found on PATH.\n"
+            "       autor needs at least one of them. Install Claude Code\n"
+            "       (https://docs.anthropic.com/en/docs/claude-code) or codex,\n"
+            "       and optionally set AUTOR_BACKEND=claude|codex to force one.\n"
+        )
+        return 1
     return 0
 
 

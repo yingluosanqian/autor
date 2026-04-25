@@ -106,7 +106,14 @@ metrics:
 
 ## Install
 
+autor depends on the standalone [`agent_session`](../agent_session)
+package for its CLI-agent abstraction. Install both in editable mode:
+
 ```bash
+# in a sibling directory
+git clone <agent_session repo> ../agent_session
+pip install -e ../agent_session --user
+
 cd autor
 pip install -e . --user
 ```

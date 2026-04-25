@@ -1,73 +1,52 @@
-"""Backend abstraction for autor — picks an agent-CLI backend per session.
+"""autor's backend layer — thin shim over `agent_session`.
 
-Same shape as Aker's `aker.infra.backend`: every backend implements
-`AgentSession` with `send(prompt) -> AgentResult`, persists its session
-between turns, and is selectable via the `AUTOR_BACKEND` env var (or a
-random pick across registered backends if multiple are wired).
+We used to ship a full backend implementation here. As of v0.2 it lives
+in the standalone `agent_session` package (so other projects can share
+it). This module re-exports the public API and adds autor-specific
+defaults — namely the `AUTOR_BACKEND` env var.
 
-For v1 we ship the `claude` backend only. The abstraction is kept so
-adding `codex` (or any other CLI agent) later is a matter of dropping a
-new module under `autor/infra/`.
+Existing imports inside autor (`from autor.infra.backend import …`)
+keep working unchanged; new code can also import directly from
+`agent_session`.
 """
 
 from __future__ import annotations
 
-import os
-import random
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, Sequence
+from typing import Sequence
 
-SANDBOX_READ_ONLY = "read-only"
-SANDBOX_WORKSPACE_WRITE = "workspace-write"
-SANDBOX_DANGER_FULL_ACCESS = "danger-full-access"
+from agent_session import (
+    ALL_BACKENDS,
+    BACKEND_CLAUDE,
+    BACKEND_CODEX,
+    SANDBOX_DANGER_FULL_ACCESS,
+    SANDBOX_READ_ONLY,
+    SANDBOX_WORKSPACE_WRITE,
+    AgentError,
+    AgentResult,
+    AgentSession,
+)
+from agent_session import make_session as _make_session
+from agent_session import pick_backend as _pick_backend
 
-BACKEND_CLAUDE = "claude"
-
-ALL_BACKENDS: tuple[str, ...] = (BACKEND_CLAUDE,)
-
-
-class AgentError(RuntimeError):
-    """Raised when an agent binary cannot be located or misconfigured."""
-
-
-@dataclass
-class AgentResult:
-    ok: bool
-    exit_code: int
-    stdout: str
-    stderr: str
-    final_message: str
-    duration_sec: float
-    files_created: list[Path] = field(default_factory=list)
-    files_modified: list[Path] = field(default_factory=list)
-    cmd: list[str] = field(default_factory=list)
-    backend: str = ""
-    session_id: str | None = None
-    raw: dict = field(default_factory=dict)
-
-
-class AgentSession(Protocol):
-    cwd: Path
-    session_id: str | None
-    turn_count: int
-    backend: str
-
-    def send(
-        self,
-        prompt: str,
-        timeout_sec: float | None = None,
-    ) -> AgentResult: ...
+__all__ = [
+    "ALL_BACKENDS",
+    "BACKEND_CLAUDE",
+    "BACKEND_CODEX",
+    "SANDBOX_DANGER_FULL_ACCESS",
+    "SANDBOX_READ_ONLY",
+    "SANDBOX_WORKSPACE_WRITE",
+    "AgentError",
+    "AgentResult",
+    "AgentSession",
+    "make_session",
+    "pick_backend",
+]
 
 
-def pick_backend(*, rng: random.Random | None = None) -> str:
-    forced = os.environ.get("AUTOR_BACKEND", "").strip().lower()
-    if forced:
-        if forced not in ALL_BACKENDS:
-            raise AgentError(f"AUTOR_BACKEND={forced!r} not in {ALL_BACKENDS}")
-        return forced
-    r = rng if rng is not None else random
-    return r.choice(ALL_BACKENDS)
+def pick_backend(*, rng=None) -> str:
+    """autor-flavoured backend pick: honors `AUTOR_BACKEND` env var."""
+    return _pick_backend(env_var="AUTOR_BACKEND", rng=rng)
 
 
 def make_session(
@@ -79,18 +58,17 @@ def make_session(
     extra_args: Sequence[str] | None = None,
     extra_env: dict[str, str] | None = None,
     backend: str | None = None,
-    rng: random.Random | None = None,
+    rng=None,
 ) -> AgentSession:
-    chosen = backend or pick_backend(rng=rng)
-    if chosen == BACKEND_CLAUDE:
-        from autor.infra.claude import ClaudeSession  # noqa: PLC0415
-
-        return ClaudeSession(
-            cwd=cwd,
-            sandbox=sandbox,
-            model=model,
-            timeout_sec=timeout_sec,
-            extra_args=extra_args,
-            extra_env=extra_env,
-        )
-    raise AgentError(f"unknown backend {chosen!r}")
+    """autor-flavoured session factory: honors `AUTOR_BACKEND` env var."""
+    return _make_session(
+        cwd=cwd,
+        sandbox=sandbox,
+        model=model,
+        timeout_sec=timeout_sec,
+        extra_args=extra_args,
+        extra_env=extra_env,
+        backend=backend,
+        env_var="AUTOR_BACKEND",
+        rng=rng,
+    )

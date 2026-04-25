@@ -11,6 +11,7 @@ setup(
     python_requires=">=3.9",
     install_requires=[
         "tqdm>=4.0",
+        "agent_session>=0.1.0",
     ],
     entry_points={
         "console_scripts": [
