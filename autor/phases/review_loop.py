@@ -72,6 +72,8 @@ class ReviewLoopResult:
     transcript: list[ReviewTurn] = field(default_factory=list)
     worker_session_id: str | None = None
     reviewer_session_id: str | None = None
+    worker_backend: str = ""
+    reviewer_backend: str = ""
 
 
 def run_review_loop(
@@ -178,6 +180,8 @@ def _finalize(
             status=status,
             worker_session=worker.session_id,
             reviewer_session=reviewer.session_id,
+            worker_backend=worker.backend,
+            reviewer_backend=reviewer.backend,
         )
     return ReviewLoopResult(
         status=status,
@@ -185,6 +189,8 @@ def _finalize(
         transcript=transcript,
         worker_session_id=worker.session_id,
         reviewer_session_id=reviewer.session_id,
+        worker_backend=worker.backend,
+        reviewer_backend=reviewer.backend,
     )
 
 
@@ -195,6 +201,8 @@ def _write_log(
     status: str,
     worker_session: str | None,
     reviewer_session: str | None,
+    worker_backend: str = "?",
+    reviewer_backend: str = "?",
 ) -> None:
     lines: list[str] = []
     lines.append("# Review loop log")
@@ -203,8 +211,8 @@ def _write_log(
         f"- completed_at: `{datetime.now(timezone.utc).isoformat(timespec='seconds')}`"
     )
     lines.append(f"- status: `{status}`")
-    lines.append(f"- worker_session_id: `{worker_session or 'n/a'}`")
-    lines.append(f"- reviewer_session_id: `{reviewer_session or 'n/a'}`")
+    lines.append(f"- worker:   backend=`{worker_backend}`, session=`{worker_session or 'n/a'}`")
+    lines.append(f"- reviewer: backend=`{reviewer_backend}`, session=`{reviewer_session or 'n/a'}`")
     lines.append(f"- turns: {len(transcript)}")
     lines.append("")
     for turn in transcript:
@@ -212,7 +220,8 @@ def _write_log(
         lines.append("")
         lines.append(
             f"## {turn.actor} — attempt {turn.attempt} "
-            f"(dur={turn.result.duration_sec:.1f}s, exit={turn.result.exit_code})"
+            f"(backend={turn.result.backend or '?'}, "
+            f"dur={turn.result.duration_sec:.1f}s, exit={turn.result.exit_code})"
         )
         lines.append("")
         if turn.result.files_created:

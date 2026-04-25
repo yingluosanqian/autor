@@ -204,6 +204,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 postfix["last"] = rep.new_node_id
             else:
                 postfix["last"] = f"{rep.status}({rep.new_node_id or '-'})"
+            wb = (rep.worker_backend or "?")[0]   # 'c' or 'k' or '?'
+            rb = (rep.reviewer_backend or "?")[0]
+            postfix["backends"] = f"w={wb}/r={rb}"
             pbar.set_postfix(postfix)
 
     try:
@@ -225,6 +228,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"finished: {report.num_ok}/{len(report.rounds)} rounds OK in this session")
     if report.successful_nodes:
         print(f"new nodes  : {', '.join(report.successful_nodes)}")
+    # Backend mix observed this run.
+    from collections import Counter
+    wbc = Counter(r.worker_backend for r in report.rounds if r.worker_backend)
+    rbc = Counter(r.reviewer_backend for r in report.rounds if r.reviewer_backend)
+    if wbc or rbc:
+        print(f"backends   : worker={dict(wbc)}, reviewer={dict(rbc)}")
     print(f"log        : {log_file}")
     print(f"dashboard  : {task_dir / 'dashboard.md'}")
     return 0 if report.num_ok == len(report.rounds) and report.rounds else 2

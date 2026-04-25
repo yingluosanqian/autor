@@ -77,6 +77,8 @@ class RoundReport:
     audit_errors: list[str] = field(default_factory=list)
     review_status: str | None = None
     review_attempts: int | None = None
+    worker_backend: str = ""
+    reviewer_backend: str = ""
 
     @property
     def ok(self) -> bool:
@@ -307,6 +309,8 @@ def _one_round(
             new_node_type=_type_for(new_node),
             review_status=review.status,
             review_attempts=review.attempts,
+            worker_backend=review.worker_backend,
+            reviewer_backend=review.reviewer_backend,
         )
 
     if new_node is None:
@@ -323,6 +327,8 @@ def _one_round(
             status="FAIL_BAILED",
             review_status=review.status,
             review_attempts=review.attempts,
+            worker_backend=review.worker_backend,
+            reviewer_backend=review.reviewer_backend,
         )
 
     audit_errors = _audit_new_node(
@@ -353,6 +359,8 @@ def _one_round(
             audit_errors=audit_errors,
             review_status=review.status,
             review_attempts=review.attempts,
+            worker_backend=review.worker_backend,
+            reviewer_backend=review.reviewer_backend,
         )
 
     close_reservation(task_dir, res.reservation_id, status=CLOSE_COMMITTED)
