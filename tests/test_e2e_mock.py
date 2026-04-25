@@ -73,9 +73,10 @@ def _install_mock_backend(
 ):
     """Monkey-patch make_session to return scripted MockSessions.
 
-    First call returns the worker (DANGER_FULL_ACCESS sandbox); second
-    returns the reviewer (READ_ONLY). For the spec phase only one
-    session is created (workspace-write).
+    Patches the symbol in BOTH `review_loop` (used by the review-loop
+    driver) and `iterate` (used by the new worker-session lifecycle
+    state). Also resets the parallel-mode pid cache so a previous test
+    run's WorkerSessionState doesn't leak into this one.
     """
     sessions = {"worker": None, "reviewer": None, "spec": None}
 
@@ -88,10 +89,16 @@ def _install_mock_backend(
             s.script = list(reviewer_script)
             sessions["reviewer"] = s
         else:
-            # spec phase
             s.script = list(worker_script)
             sessions["spec"] = s
         return s
+
+    # Patch every module that captured a copy of make_session at import.
+    from autor.phases import iterate as _it_mod, review_loop as _rl_mod
+    _rl_mod.make_session = fake_make_session
+    _it_mod.make_session = fake_make_session
+    # Reset cross-test state.
+    _it_mod._PROC_WORKER_STATE.clear()
 
     return fake_make_session, sessions
 
@@ -303,7 +310,7 @@ def test_iterate_round_paper_node(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     assert_eq(len(rep.rounds), 1, "rounds count")
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id} type={rr.new_node_type}")
@@ -344,7 +351,7 @@ def test_iterate_round_propose_work(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id}")
     if rr.audit_errors:
@@ -378,7 +385,7 @@ def test_iterate_audit_catches_merge_with_one_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -412,7 +419,7 @@ def test_iterate_audit_catches_dangling_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -462,7 +469,7 @@ def test_iterate_review_retry_then_pass(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=3, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=3, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} attempts={rr.review_attempts} new_node={rr.new_node_id}")
     assert_eq(rr.status, "OK", "round status")
@@ -498,7 +505,7 @@ def test_iterate_audit_catches_missing_metric_keys(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -539,7 +546,7 @@ def test_iterate_audit_catches_non_numeric_metric(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -577,7 +584,7 @@ def test_iterate_audit_catches_multiple_new_nodes(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -633,7 +640,7 @@ def test_iterate_injects_guidance_block(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  status={rr.status}; worker prompt has guidance? "
           f"{'FOCUS_ON_STORAGE_AXIS_PLEASE' in captured['worker_prompt']}")
@@ -728,7 +735,7 @@ def test_iterate_round_mode_period_0_disables(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  worker_prompt has Free choice?: "
           f"{'Free choice this round' in captured['worker_prompt']}")
@@ -767,7 +774,7 @@ def test_iterate_audit_catches_existing_node_mutation(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")

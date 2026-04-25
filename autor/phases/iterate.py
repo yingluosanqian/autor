@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing as mp
+import os
+import random
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -33,6 +35,8 @@ from typing import Callable
 from autor.infra.backend import (
     SANDBOX_DANGER_FULL_ACCESS,
     SANDBOX_READ_ONLY,
+    AgentSession,
+    make_session,
 )
 from autor.phases.review_loop import (
     ReviewLoopResult,
@@ -67,6 +71,78 @@ HUMAN_GUIDANCE_PLACEHOLDER = "<<HUMAN_GUIDANCE>>"
 ROUND_MODE_PLACEHOLDER = "<<ROUND_MODE>>"
 
 FORCED_ADD_PAPER_PERIOD = 4   # every Nth round in this run forces add_paper
+
+# Worker session lifespan (port from Aker). Each new worker session is born
+# with a random target lifespan in [min, max] rounds. Smaller values lose
+# accumulated reasoning; larger values risk getting stuck in a local mental
+# model. Reviewer sessions are always fresh per round.
+WORKER_SESSION_MIN_ROUNDS = 1
+WORKER_SESSION_MAX_ROUNDS = 5
+
+
+@dataclass
+class _WorkerSessionState:
+    """Per-slot worker-session lifecycle. Lives in the main process for
+    serial mode, and in each subprocess (keyed by pid) for parallel mode."""
+
+    session: AgentSession | None = None
+    rounds_remaining: int = 0
+    rng: random.Random | None = None
+
+    def get_or_make(
+        self,
+        *,
+        cwd: Path,
+        sandbox: str,
+        model: str | None,
+        timeout_sec: float,
+        min_rounds: int,
+        max_rounds: int,
+    ) -> AgentSession:
+        """Return the live session if any, otherwise birth a new one."""
+        if self.session is None or self.rounds_remaining <= 0:
+            if self.rng is None:
+                self.rng = random.Random()
+            self.session = make_session(
+                cwd=cwd,
+                sandbox=sandbox,
+                model=model,
+                timeout_sec=timeout_sec,
+            )
+            if max_rounds <= 0 or min_rounds <= 0:
+                # Disabled mode: every round gets a fresh session.
+                self.rounds_remaining = 1
+            else:
+                self.rounds_remaining = self.rng.randint(
+                    min_rounds, max(min_rounds, max_rounds)
+                )
+            log.info(
+                "worker session born: backend=%s lifespan=%d round(s)",
+                self.session.backend, self.rounds_remaining,
+            )
+        return self.session
+
+    def consume_round(self) -> None:
+        self.rounds_remaining = max(0, self.rounds_remaining - 1)
+
+    def retire(self) -> None:
+        """Force-retire the current session (e.g. on crash)."""
+        self.session = None
+        self.rounds_remaining = 0
+
+
+# Module-level cache for parallel mode. Each subprocess (pid) keeps its own
+# WorkerSessionState. With ProcessPoolExecutor + spawn, each subprocess has
+# its own copy of this dict — pids do not collide across processes, but the
+# dict itself is per-process state and not shared.
+_PROC_WORKER_STATE: dict[int, _WorkerSessionState] = {}
+
+
+def _proc_worker_state() -> _WorkerSessionState:
+    pid = os.getpid()
+    if pid not in _PROC_WORKER_STATE:
+        _PROC_WORKER_STATE[pid] = _WorkerSessionState()
+    return _PROC_WORKER_STATE[pid]
 
 
 @dataclass
@@ -113,6 +189,8 @@ def run(
     log_dir: Path | str | None = None,
     on_round_done: Callable[[RoundReport], None] | None = None,
     forced_add_paper_period: int = FORCED_ADD_PAPER_PERIOD,
+    worker_session_min_rounds: int = WORKER_SESSION_MIN_ROUNDS,
+    worker_session_max_rounds: int = WORKER_SESSION_MAX_ROUNDS,
 ) -> IterateReport:
     """Run `rounds` total iterate cycles, with `parallel` slots concurrently.
 
@@ -157,11 +235,19 @@ def run(
         worker_timeout_sec=worker_timeout_sec,
         reviewer_timeout_sec=reviewer_timeout_sec,
         forced_add_paper_period=forced_add_paper_period,
+        worker_session_min_rounds=worker_session_min_rounds,
+        worker_session_max_rounds=worker_session_max_rounds,
     )
 
     if parallel == 1:
+        # Serial path: a single WorkerSessionState carries across rounds.
+        serial_state = _WorkerSessionState()
         for i in range(rounds):
-            rr = _one_round(task_dir, round_index=i, **common_kwargs)
+            rr = _one_round(
+                task_dir, round_index=i,
+                worker_state=serial_state,
+                **common_kwargs,
+            )
             report.rounds.append(rr)
             dashboard.regenerate(task_dir, metric_names=metric_names)
             if on_round_done is not None:
@@ -203,8 +289,18 @@ def run(
 def _run_one_round_subprocess(
     task_dir_str: str, round_index: int, common_kwargs: dict
 ) -> RoundReport:
-    """Top-level entry point for ProcessPoolExecutor — must be picklable."""
-    return _one_round(Path(task_dir_str), round_index=round_index, **common_kwargs)
+    """Top-level entry point for ProcessPoolExecutor — must be picklable.
+
+    Each subprocess maintains its own `_WorkerSessionState` keyed by pid in
+    the module-level `_PROC_WORKER_STATE` dict, so the worker session is
+    preserved across the rounds that this particular subprocess handles.
+    """
+    return _one_round(
+        Path(task_dir_str),
+        round_index=round_index,
+        worker_state=_proc_worker_state(),
+        **common_kwargs,
+    )
 
 
 def _one_round(
@@ -224,6 +320,9 @@ def _one_round(
     reviewer_timeout_sec: float,
     require_metric_keys: bool = True,
     forced_add_paper_period: int = FORCED_ADD_PAPER_PERIOD,
+    worker_state: _WorkerSessionState | None = None,
+    worker_session_min_rounds: int = WORKER_SESSION_MIN_ROUNDS,
+    worker_session_max_rounds: int = WORKER_SESSION_MAX_ROUNDS,
 ) -> RoundReport:
     res = open_reservation(task_dir)
     log.info("iterate round %d: reserved N=%d (%s)", round_index, res.reserved_n, res.reservation_id)
@@ -266,6 +365,32 @@ def _one_round(
     ts = datetime.now().strftime("%Y%m%dT%H%M%S")
     log_path = log_dir / f"round_{round_index:03d}_{ts}.md"
 
+    # Worker session carry: reuse across rounds within this slot's
+    # randomly-drawn lifespan. Reviewer is always fresh.
+    if worker_state is None:
+        worker_state = _WorkerSessionState()
+    try:
+        worker = worker_state.get_or_make(
+            cwd=task_dir,
+            sandbox=SANDBOX_DANGER_FULL_ACCESS,
+            model=model,
+            timeout_sec=worker_timeout_sec,
+            min_rounds=worker_session_min_rounds,
+            max_rounds=worker_session_max_rounds,
+        )
+    except Exception:
+        log.exception("worker session creation failed")
+        close_reservation(
+            task_dir, res.reservation_id, status=CLOSE_CRASHED,
+            reason="worker_session_create_failed",
+        )
+        return RoundReport(
+            round_index=round_index,
+            reservation_id=res.reservation_id,
+            reserved_n=res.reserved_n,
+            status="FAIL_CRASH",
+        )
+
     try:
         review = run_review_loop(
             task_dir,
@@ -277,9 +402,16 @@ def _one_round(
             reviewer_timeout_sec=reviewer_timeout_sec,
             log_path=log_path,
             model=model,
+            worker=worker,        # carry-across-rounds session
+            reviewer=None,        # always fresh
         )
+        worker_state.consume_round()
+        # Retire on worker crash so the next round opens a fresh session.
+        if review.status == "FAIL_WORKER_CRASH":
+            worker_state.retire()
     except Exception:
         log.exception("iterate round %d crashed", round_index)
+        worker_state.retire()
         close_reservation(
             task_dir, res.reservation_id, status=CLOSE_CRASHED, reason="exception"
         )

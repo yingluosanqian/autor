@@ -219,6 +219,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             worker_timeout_sec=args.timeout_sec,
             reviewer_timeout_sec=args.timeout_sec,
             forced_add_paper_period=args.forced_add_paper_period,
+            worker_session_min_rounds=args.worker_session_min_rounds,
+            worker_session_max_rounds=args.worker_session_max_rounds,
             on_round_done=_on_round,
         )
     finally:
@@ -365,6 +367,18 @@ def _build_parser() -> argparse.ArgumentParser:
              "to pick action=add_paper, regardless of what the graph state would "
              "suggest. Keeps the paper pool growing in step with work nodes. "
              "Default 4. Pass 0 to disable.",
+    )
+    run_p.add_argument(
+        "--worker-session-min-rounds", type=int, default=1,
+        help="Worker sessions are reused across rounds within their slot. "
+             "When a session is born, its lifespan is drawn uniformly from "
+             "[min, max] rounds. Smaller = less context carry; larger = more "
+             "stuck-in-mental-rut risk. Reviewer sessions are always fresh.",
+    )
+    run_p.add_argument(
+        "--worker-session-max-rounds", type=int, default=5,
+        help="Upper bound for the random worker-session lifespan. Pass 1 to "
+             "force a fresh worker every round (matches v1 behaviour).",
     )
     run_p.set_defaults(func=_cmd_run)
 
