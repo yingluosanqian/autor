@@ -72,8 +72,11 @@ def audit(task_dir: Path | str) -> tuple[list[str], list[str]]:
         errors.append(
             f"need ≥3 paper nodes (bootstrap_worker.md contract), found {len(papers)}"
         )
-    if len(work) != 1:
-        errors.append(f"need exactly 1 work node (baseline), found {len(work)}")
+    # "≥1" is correct as a long-term check: subsequent iterate phases will
+    # add more work nodes. The bootstrap_worker prompt asks for exactly 1
+    # baseline; that is enforced by the prompt + reviewer, not here.
+    if len(work) < 1:
+        errors.append(f"need ≥1 work node (baseline), found {len(work)}")
 
     metric_names = dashboard.read_metric_names(task_dir)
 
