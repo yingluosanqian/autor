@@ -353,10 +353,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="max worker↔reviewer retries per round (default: 10)",
     )
     run_p.add_argument(
-        "--parallel", type=int, default=1,
-        help="number of concurrent slot processes (default: 1; recommended 1-5). "
+        "--parallel", type=int, default=5,
+        help="number of concurrent slot processes (default: 5; recommended 1-5). "
              "All slots share the same `--rounds` budget. LLM calls and code "
-             "execution overlap; reservations are serialised via fcntl.",
+             "execution overlap; reservations are serialised via fcntl. "
+             "Pass --parallel 1 for serial (debugging).",
     )
     run_p.add_argument(
         "--forced-add-paper-period", type=int, default=4,

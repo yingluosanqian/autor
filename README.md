@@ -191,10 +191,11 @@ Options:
 
 - `--rounds N` — node-count budget for this invocation (total across
   all slots, not per slot).
-- `--parallel K` — number of concurrent slot processes (default 1;
+- `--parallel K` — number of concurrent slot processes (default 5;
   recommended 1-5). Slots share `_reservations.jsonl` via fcntl so
   N allocation is collision-free; LLM calls and code execution
-  overlap. Each slot is a fresh `ProcessPoolExecutor` worker.
+  overlap. Each slot is a fresh `ProcessPoolExecutor` worker. Pass
+  `--parallel 1` for serial (useful for debugging or small budgets).
 - `--max-retries K` — worker↔reviewer retries per round (default 10).
 - `--model <name>` — agent model override.
 - `--timeout-sec <s>` — per-session timeout (default 3600).
