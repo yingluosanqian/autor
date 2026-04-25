@@ -176,14 +176,19 @@ Options:
 - `--model <name>` — agent model override.
 - `--timeout-sec <s>` — per-session timeout for bootstrap (default 3600).
 
-### `autor run <task_name> --rounds N`
+### `autor run <task_name> --rounds N [--parallel K]`
 
 Run N iterate rounds. Each round adds exactly one node.
 
 Options:
 
-- `--rounds N` — node-count budget for this invocation.
-- `--max-retries K` — worker↔reviewer retries per round (default 5).
+- `--rounds N` — node-count budget for this invocation (total across
+  all slots, not per slot).
+- `--parallel K` — number of concurrent slot processes (default 1;
+  recommended 1-5). Slots share `_reservations.jsonl` via fcntl so
+  N allocation is collision-free; LLM calls and code execution
+  overlap. Each slot is a fresh `ProcessPoolExecutor` worker.
+- `--max-retries K` — worker↔reviewer retries per round (default 10).
 - `--model <name>` — agent model override.
 - `--timeout-sec <s>` — per-session timeout (default 3600).
 

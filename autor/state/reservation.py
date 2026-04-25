@@ -1,10 +1,13 @@
-"""Single-process reservation log for autor (v1, no concurrency).
+"""Reservation log for autor — concurrency-safe.
 
 Allocates the next global `N` for a new node (work *or* paper) and
 records open / close events in `_reservations.jsonl`. The integer N is
-never reused even if a round fails, so audit history stays clean. This
-is a deliberately minimal port of `aker.state.reservation`: no fcntl,
-no cross-process sweeps, single writer assumed.
+never reused even if a round fails, so audit history stays clean.
+
+Concurrency: an fcntl advisory lock (`.reservations.lock`) is held
+briefly during open / close so two slots cannot allocate the same N.
+Reads outside the lock are tolerated — partial-tail JSON lines are
+silently skipped (see `read_events`).
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+
+from autor.infra.locks import reservations_lock
 
 RESERVATIONS_FILE = "_reservations.jsonl"
 
@@ -125,19 +130,26 @@ def _append_event(task_dir: Path, event: dict) -> None:
 
 
 def open_reservation(task_dir: Path | str) -> Reservation:
+    """Allocate a fresh N and append `event: open`.
+
+    Held under the reservations lock so two slots cannot land on the
+    same N. The lock is released before this function returns; the
+    caller does NOT hold any lock during the round itself.
+    """
     task_dir = Path(task_dir).resolve()
     rid = f"r-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
-    used = all_reserved_ns(task_dir)
-    on_disk = max_committed_n_on_disk(task_dir)
-    next_n = max([on_disk] + list(used), default=-1) + 1
-    event = {
-        "event": "open",
-        "reservation_id": rid,
-        "reserved_n": next_n,
-        "pid": os.getpid(),
-        "start_ts": _iso_now(),
-    }
-    _append_event(task_dir, event)
+    with reservations_lock(task_dir):
+        used = all_reserved_ns(task_dir)
+        on_disk = max_committed_n_on_disk(task_dir)
+        next_n = max([on_disk] + list(used), default=-1) + 1
+        event = {
+            "event": "open",
+            "reservation_id": rid,
+            "reserved_n": next_n,
+            "pid": os.getpid(),
+            "start_ts": _iso_now(),
+        }
+        _append_event(task_dir, event)
     return Reservation(
         reservation_id=rid,
         reserved_n=next_n,
@@ -152,6 +164,13 @@ def close_reservation(
     status: str,
     reason: str | None = None,
 ) -> None:
+    """Append `event: close` for the given reservation_id.
+
+    Idempotent at the file-format level (appending twice is harmless;
+    `reconstruct` keeps the last close). Held under the reservations
+    lock so concurrent close events do not interleave inside a single
+    JSON line.
+    """
     event: dict = {
         "event": "close",
         "reservation_id": reservation_id,
@@ -160,7 +179,8 @@ def close_reservation(
     }
     if reason:
         event["reason"] = reason
-    _append_event(Path(task_dir), event)
+    with reservations_lock(task_dir):
+        _append_event(Path(task_dir), event)
 
 
 def count_close_events(task_dir: Path | str) -> int:

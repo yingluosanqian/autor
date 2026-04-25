@@ -162,6 +162,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     print(f"task:    {task_dir.name}")
     print(f"rounds:  {args.rounds} this run; cumulative {prior+1}…{total} of {total}")
+    print(f"slots:   {args.parallel} parallel")
     print(f"log:     {log_file}")
     print()
 
@@ -190,6 +191,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         report = iterate.run(
             task_dir,
             rounds=args.rounds,
+            parallel=args.parallel,
             max_retries=args.max_retries,
             model=args.model,
             worker_timeout_sec=args.timeout_sec,
@@ -320,6 +322,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--max-retries", type=int, default=10,
         help="max worker↔reviewer retries per round (default: 10)",
+    )
+    run_p.add_argument(
+        "--parallel", type=int, default=1,
+        help="number of concurrent slot processes (default: 1; recommended 1-5). "
+             "All slots share the same `--rounds` budget. LLM calls and code "
+             "execution overlap; reservations are serialised via fcntl.",
     )
     run_p.set_defaults(func=_cmd_run)
 

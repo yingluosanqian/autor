@@ -250,6 +250,32 @@ def test_reservation_aligns_with_existing_disk_state():
         eq("next N skips past on-disk max", r.reserved_n, 6)
 
 
+def test_reservation_concurrent_open_no_collisions():
+    """Spawn N threads that race to open reservations; verify all Ns are unique
+    and form a contiguous range. Uses threads (not processes) so we share
+    one tempdir without fixtures."""
+    print("\n[reservation: concurrent open allocates unique Ns]")
+    import threading
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        n_threads = 20
+        results: list[int] = []
+        lock = threading.Lock()
+
+        def opener():
+            r = reservation.open_reservation(td)
+            with lock:
+                results.append(r.reserved_n)
+
+        ts = [threading.Thread(target=opener) for _ in range(n_threads)]
+        for t_ in ts:
+            t_.start()
+        for t_ in ts:
+            t_.join()
+        eq("all unique", len(set(results)), n_threads)
+        eq("contiguous from 0", sorted(results), list(range(n_threads)))
+
+
 def test_count_close_events():
     print("\n[reservation: count_close_events]")
     with tempfile.TemporaryDirectory() as t:
@@ -368,6 +394,7 @@ def main() -> int:
     test_read_metric_names_missing_spec()
     test_reservation_unique_n_across_open_close()
     test_reservation_aligns_with_existing_disk_state()
+    test_reservation_concurrent_open_no_collisions()
     test_count_close_events()
     test_guidance_write_read_roundtrip()
     test_guidance_ttl_expiry_archives()
