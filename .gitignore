@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# Task scratch
+tasks/*/_bootstrap_log.md
+tasks/*/_iterate_logs/
+tasks/*/_reservations.jsonl
+tasks/*/_orphans/
+tasks/*/_guidance_archive/
+tasks/*/.broker.sock
+
+# Generated artefacts (reproducible — runs of `autor new` / `autor run`).
+# Spec.md is kept (canonical task definition); nodes/ + dashboard.md are not.
+tasks/*/nodes/
+tasks/*/dashboard.md
+tasks/*/spec.md
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Claude Code runtime
+.claude/

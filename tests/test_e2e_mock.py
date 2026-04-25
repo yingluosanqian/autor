@@ -1,0 +1,738 @@
+"""End-to-end smoke with a mock AgentSession.
+
+Bypasses the real claude CLI by registering a synthetic backend that
+writes the files an obedient worker / reviewer would produce, then runs
+each phase's public entry point. Goals:
+
+- spec.run writes spec.md with metric frontmatter
+- bootstrap.run audits a graph with ≥3 papers + 1 baseline, regenerates dashboard
+- iterate.run can add a paper node, a propose_work node, and a merge_works node;
+  audit catches malformed nodes
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+# Make `autor` importable when run from the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from autor.infra import backend as backend_mod
+from autor.infra.backend import AgentResult
+from autor.phases import bootstrap, iterate, spec
+from autor.phases.review_loop import (
+    VERDICT_REVIEWER_PLACEHOLDER,
+    WORKER_FINAL_PLACEHOLDER,
+)
+from autor.state import dashboard, graph
+
+
+# ----------------- mock AgentSession -----------------
+
+
+class MockSession:
+    backend = "mock"
+
+    def __init__(self, cwd, sandbox="workspace-write", **_) -> None:
+        self.cwd = Path(cwd).resolve()
+        self.sandbox = sandbox
+        self.session_id = "mock-session"
+        self.turn_count = 0
+        self.script: list[Callable[[Path, str], str]] = []
+
+    def send(self, prompt: str, timeout_sec=None) -> AgentResult:
+        self.turn_count += 1
+        if not self.script:
+            raise RuntimeError(
+                f"MockSession ran out of scripted responses on turn {self.turn_count} "
+                f"(sandbox={self.sandbox})"
+            )
+        action = self.script.pop(0)
+        msg = action(self.cwd, prompt)
+        return AgentResult(
+            ok=True,
+            exit_code=0,
+            stdout="",
+            stderr="",
+            final_message=msg,
+            duration_sec=0.0,
+            backend=self.backend,
+            session_id=self.session_id,
+        )
+
+
+def _install_mock_backend(
+    worker_script: list[Callable[[Path, str], str]],
+    reviewer_script: list[Callable[[Path, str], str]],
+):
+    """Monkey-patch make_session to return scripted MockSessions.
+
+    First call returns the worker (DANGER_FULL_ACCESS sandbox); second
+    returns the reviewer (READ_ONLY). For the spec phase only one
+    session is created (workspace-write).
+    """
+    sessions = {"worker": None, "reviewer": None, "spec": None}
+
+    def fake_make_session(cwd, *, sandbox="workspace-write", **_):
+        s = MockSession(cwd, sandbox=sandbox)
+        if sandbox == "danger-full-access":
+            s.script = list(worker_script)
+            sessions["worker"] = s
+        elif sandbox == "read-only":
+            s.script = list(reviewer_script)
+            sessions["reviewer"] = s
+        else:
+            # spec phase
+            s.script = list(worker_script)
+            sessions["spec"] = s
+        return s
+
+    return fake_make_session, sessions
+
+
+# ----------------- helpers that write nodes to disk -----------------
+
+
+def write_spec(cwd: Path, _prompt: str = "") -> str:
+    body = """---
+task: fp8_kv_disk_compress
+metrics:
+  - name: mean_abs_err
+    direction: lower
+    unit: float
+    description: mean elementwise abs error after round-trip
+  - name: bytes_per_element
+    direction: lower
+    unit: bytes
+    description: total disk bytes / source FP8 element count
+---
+
+# 1. Task name
+fp8_kv_disk_compress
+
+# 2. Research question
+Compress FP8 KV cache to disk with a precision/size trade-off, then decompress back to FP8.
+"""
+    (cwd / "spec.md").write_text(body)
+    return "TASK: fp8_kv_disk_compress — disk compression with precision/size trade-off"
+
+
+def write_paper(cwd: Path, n: int, tag: str, title: str = "Demo paper") -> Path:
+    nd = cwd / "nodes" / f"p{n}_{tag}"
+    nd.mkdir(parents=True, exist_ok=True)
+    (nd / "abstract.md").write_text(f"Abstract of {title}.\n")
+    (nd / "key_idea.md").write_text(
+        "- key idea 1\n- key idea 2\n- key idea 3\n"
+    )
+    (nd / "notes.md").write_text(
+        "This paper is included because it bears on the research question of FP8 KV cache "
+        "compression. " * 8
+    )
+    (nd / "meta.json").write_text(json.dumps({
+        "node_id": f"p{n}_{tag}",
+        "node_type": "paper",
+        "version_index": n,
+        "parents": [],
+        "action": "add_paper",
+        "title": title,
+        "authors": ["A. Researcher"],
+        "year": 2024,
+        "source": f"arxiv:24{n:02d}.0001",
+        "url": f"https://arxiv.org/abs/24{n:02d}.0001",
+        "venue": "arxiv",
+        "num_key_ideas": 3,
+        "rationale": "Direct relevance to the trade-off question.",
+        "techniques": [tag],
+        "created_at": "2026-04-25T00:00:00+00:00",
+    }))
+    return nd
+
+
+def write_work(
+    cwd: Path,
+    n: int,
+    tag: str,
+    *,
+    parents: list[dict] | None = None,
+    action: str = "propose_work",
+    metrics: dict | None = None,
+) -> Path:
+    nd = cwd / "nodes" / f"w{n}_{tag}"
+    nd.mkdir(parents=True, exist_ok=True)
+    (nd / "code").mkdir(exist_ok=True)
+    (nd / "code" / "run.py").write_text("print('ran')\n")
+    (nd / "code" / "README.md").write_text("how to run\n")
+    metrics = metrics or {"mean_abs_err": 0.012, "bytes_per_element": 1.0}
+    (nd / "report_metrics.json").write_text(json.dumps(metrics))
+    (nd / "report.md").write_text(
+        f"# w{n}_{tag}\n\n## Problem\nx\n\n## Method\ny\n\n## Setup\nz\n\n"
+        f"## Results\n{json.dumps(metrics)}\n\n## Takeaways\n- t\n"
+    )
+    (nd / "notes.md").write_text(
+        "Notes about the design decisions and what was deliberately not tried. " * 6
+    )
+    (nd / "meta.json").write_text(json.dumps({
+        "node_id": f"w{n}_{tag}",
+        "node_type": "work",
+        "version_index": n,
+        "parents": parents or [],
+        "action": action,
+        "direction": f"experimenting with {tag}",
+        "rationale": "This is the simplest variant we can run.",
+        "techniques": [tag],
+        "created_at": "2026-04-25T00:00:00+00:00",
+    }))
+    return nd
+
+
+# ----------------- assertions -----------------
+
+
+def assert_eq(actual, expected, label: str):
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+def assert_true(cond: bool, label: str):
+    if not cond:
+        raise AssertionError(f"{label}: condition was False")
+
+
+# ----------------- tests -----------------
+
+
+def test_spec_phase(tmp: Path):
+    print("\n[test] spec.run end-to-end")
+    fake_make, _ = _install_mock_backend([write_spec], [])
+    backend_mod.make_session = fake_make  # patched in the module
+    # Also patch the symbol the spec module imported.
+    spec.make_session = fake_make
+    sr = spec.run(tmp, description="compress FP8 KV cache to disk", timeout_sec=10)
+    assert_true(sr.ok, f"spec.run not OK: status={sr.status}")
+    assert_true((tmp / "spec.md").is_file(), "spec.md not written")
+    assert_true("metrics:" in (tmp / "spec.md").read_text(), "metric frontmatter missing")
+    print("  spec.md present with metric frontmatter — OK")
+    metric_names = dashboard.read_metric_names(tmp)
+    assert_eq(metric_names, ["mean_abs_err", "bytes_per_element"], "metric_names")
+    print(f"  read_metric_names → {metric_names}")
+
+
+def test_bootstrap_phase(tmp: Path):
+    print("\n[test] bootstrap.run end-to-end")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        write_paper(cwd, 0, "smoothquant", "SmoothQuant")
+        write_paper(cwd, 1, "nf4", "NF4 blockwise quant")
+        write_paper(cwd, 2, "lowrank", "Low-rank KV")
+        write_work(
+            cwd, 3, "baseline",
+            parents=[{"node_id": "p0_smoothquant", "relation": "inspired_by"}],
+            action="propose_work",
+        )
+        return "Created p0_smoothquant, p1_nf4, p2_lowrank, w3_baseline."
+
+    def reviewer_turn1(cwd: Path, prompt: str) -> str:
+        return "Looks good.\nVERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    # Patch every module that imported make_session.
+    from autor.phases import bootstrap as bm, review_loop as rl
+    rl.make_session = fake_make
+    br = bootstrap.run(tmp, max_retries=3, log_path=tmp / "_boot.md", model=None)
+    assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
+    assert_eq(len(br.seeded_papers), 3, "seeded papers")
+    assert_eq(len(br.seeded_work), 1, "seeded work")
+    print(f"  papers={br.seeded_papers}, work={br.seeded_work} — OK")
+    assert_true((tmp / "dashboard.md").is_file(), "dashboard.md regenerated")
+
+
+def test_bootstrap_audit_catches_missing_metrics(tmp: Path):
+    print("\n[test] bootstrap audit catches missing report_metrics.json")
+    # Reset disk state
+    if (tmp / "nodes").exists():
+        shutil.rmtree(tmp / "nodes")
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    nd = tmp / "nodes" / "w1_baseline"
+    nd.mkdir(parents=True)
+    (nd / "code").mkdir()
+    (nd / "code" / "run.py").write_text("x")
+    (nd / "report.md").write_text("# w1\n")
+    (nd / "meta.json").write_text(json.dumps({
+        "node_id": "w1_baseline", "node_type": "work", "version_index": 1,
+        "parents": [], "action": "propose_work",
+    }))
+    # NB: no report_metrics.json
+    missing, errors = bootstrap.audit(tmp)
+    print(f"  audit → missing={missing} errors={errors}")
+    assert_true(
+        any("report_metrics.json" in e for e in errors),
+        "audit should flag missing report_metrics.json",
+    )
+
+
+def test_iterate_round_paper_node(tmp: Path):
+    print("\n[test] iterate.run — add_paper round")
+    # Fresh state with bootstrap output.
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_paper(tmp, 1, "p1")
+    write_paper(tmp, 2, "p2")
+    write_work(tmp, 3, "baseline")
+    dashboard.regenerate(tmp, metric_names=["mean_abs_err", "bytes_per_element"])
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # Reserved N is in the prompt — pick whatever the prompt says.
+        # For deterministic test, we know it'll be 4 (next after 3).
+        write_paper(cwd, 4, "newpaper", "Recent SOTA")
+        return "Added p4_newpaper."
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    assert_eq(len(rep.rounds), 1, "rounds count")
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} new_node={rr.new_node_id} type={rr.new_node_type}")
+    if rr.audit_errors:
+        print(f"  audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "OK", "round status")
+    assert_eq(rr.new_node_id, "p4_newpaper", "new node id")
+    assert_eq(rr.new_node_type, "paper", "new node type")
+
+
+def test_iterate_round_propose_work(tmp: Path):
+    print("\n[test] iterate.run — propose_work round")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_paper(tmp, 1, "p1")
+    write_paper(tmp, 2, "p2")
+    write_work(tmp, 3, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        write_work(
+            cwd, 4, "smoothquant_impl",
+            parents=[
+                {"node_id": "p0_p0", "relation": "implements"},
+                {"node_id": "w3_baseline", "relation": "extends"},
+            ],
+            action="propose_work",
+            metrics={"mean_abs_err": 0.008, "bytes_per_element": 0.75},
+        )
+        return "Added w4_smoothquant_impl with mae=0.008 bpe=0.75."
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} new_node={rr.new_node_id}")
+    if rr.audit_errors:
+        print(f"  audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "OK", "round status")
+    assert_eq(rr.new_node_type, "work", "type")
+
+
+def test_iterate_audit_catches_merge_with_one_parent(tmp: Path):
+    print("\n[test] iterate audit — merge_works with only 1 work parent should FAIL_AUDIT")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # Create a malformed merge_works with only 1 work parent.
+        write_work(
+            cwd, 2, "bogus_merge",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="merge_works",
+        )
+        return "merged."
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("merge_works needs ≥2 work parents" in e for e in rr.audit_errors),
+        "audit should flag merge_works parent count",
+    )
+
+
+def test_iterate_audit_catches_dangling_parent(tmp: Path):
+    print("\n[test] iterate audit — parent that does not exist should FAIL_AUDIT")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        write_work(
+            cwd, 2, "with_phantom",
+            parents=[{"node_id": "w99_phantom", "relation": "extends"}],
+            action="propose_work",
+        )
+        return "ok"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("not found on disk" in e for e in rr.audit_errors),
+        "audit should flag dangling parent",
+    )
+
+
+def test_iterate_review_retry_then_pass(tmp: Path):
+    print("\n[test] iterate review_loop — RETRY then PASS")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # First attempt: write the node but with a malformed metric.
+        write_work(
+            cwd, 2, "first_try",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+            metrics={"mean_abs_err": "wrong"},
+        )
+        return "wrote w2 (will need fix)"
+
+    def worker_turn2(cwd: Path, prompt: str) -> str:
+        # Fix: rewrite report_metrics.json with valid values.
+        nd = cwd / "nodes" / "w2_first_try"
+        (nd / "report_metrics.json").write_text(
+            json.dumps({"mean_abs_err": 0.01, "bytes_per_element": 0.9})
+        )
+        return "fixed"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "metric value not numeric.\nVERDICT: RETRY"
+
+    def reviewer_turn2(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend(
+        [worker_turn1, worker_turn2],
+        [reviewer_turn1, reviewer_turn2],
+    )
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=3)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} attempts={rr.review_attempts} new_node={rr.new_node_id}")
+    assert_eq(rr.status, "OK", "round status")
+    assert_eq(rr.review_attempts, 2, "should have taken 2 review attempts")
+
+
+def test_iterate_audit_catches_missing_metric_keys(tmp: Path):
+    print("\n[test] iterate audit — missing metric keys vs spec frontmatter")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # spec declares mean_abs_err + bytes_per_element. Worker writes
+        # only one of them and adds an extra unrelated key.
+        write_work(
+            cwd, 2, "wrong_keys",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+            metrics={"mean_abs_err": 0.005, "completely_other_metric": 42.0},
+        )
+        return "wrote w2 with wrong key set"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("missing metric keys" in e and "bytes_per_element" in e for e in rr.audit_errors),
+        "audit should flag missing bytes_per_element",
+    )
+    assert_true(
+        any("extra keys" in e and "completely_other_metric" in e for e in rr.audit_errors),
+        "audit should flag extra completely_other_metric",
+    )
+
+
+def test_iterate_audit_catches_non_numeric_metric(tmp: Path):
+    print("\n[test] iterate audit — non-numeric metric value")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        write_work(
+            cwd, 2, "stringy",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+            metrics={"mean_abs_err": "lots", "bytes_per_element": 0.5},
+        )
+        return "wrote w2"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("not a number" in e for e in rr.audit_errors),
+        "audit should flag non-numeric metric",
+    )
+
+
+def test_iterate_audit_catches_multiple_new_nodes(tmp: Path):
+    print("\n[test] iterate audit — worker creating two new nodes at same N")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # Reserved N is 2; rogue worker creates BOTH p2 and w2.
+        write_paper(cwd, 2, "rogue_paper")
+        write_work(
+            cwd, 2, "rogue_work",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+        )
+        return "wrote both p2 and w2"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("multiple new nodes" in e for e in rr.audit_errors),
+        "audit should flag multiple new nodes",
+    )
+
+
+def test_audit_snapshot_ignores_pycache(tmp: Path):
+    print("\n[test] audit snapshot ignores __pycache__ writes")
+    from autor.phases.iterate import _snapshot_node_dir
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    write_paper(tmp, 0, "p0")
+    nd = tmp / "nodes" / "p0_p0"
+    snap_before = _snapshot_node_dir(nd)
+    # Simulate a Python import dropping bytecode into the node.
+    pyc_dir = nd / "code" / "__pycache__"
+    pyc_dir.mkdir(parents=True, exist_ok=True)
+    (pyc_dir / "run.cpython-311.pyc").write_bytes(b"\x00\x01\x02")
+    (nd / "extra.pyc").write_bytes(b"\x00\x01\x02")
+    snap_after = _snapshot_node_dir(nd)
+    assert_eq(snap_before, snap_after, "snapshot must ignore __pycache__ and *.pyc")
+
+
+def test_iterate_injects_guidance_block(tmp: Path):
+    print("\n[test] iterate injects active guidance into worker prompt")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    # Set guidance BEFORE the iterate round.
+    from autor.state import guidance as guidance_mod
+    guidance_mod.write(tmp, "FOCUS_ON_STORAGE_AXIS_PLEASE", ttl_rounds=3)
+
+    captured: dict[str, str] = {}
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        captured["worker_prompt"] = prompt
+        write_paper(cwd, 2, "extra")
+        return "added p2_extra"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        captured["reviewer_prompt"] = prompt
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  status={rr.status}; worker prompt has guidance? "
+          f"{'FOCUS_ON_STORAGE_AXIS_PLEASE' in captured['worker_prompt']}")
+    assert_eq(rr.status, "OK", "round status")
+    assert_true(
+        "FOCUS_ON_STORAGE_AXIS_PLEASE" in captured["worker_prompt"],
+        "worker prompt should embed guidance body",
+    )
+    assert_true(
+        "active for" in captured["worker_prompt"],
+        "worker prompt should embed TTL header",
+    )
+    assert_true(
+        "FOCUS_ON_STORAGE_AXIS_PLEASE" in captured["reviewer_prompt"],
+        "reviewer prompt should also see guidance",
+    )
+
+
+def test_iterate_audit_catches_existing_node_mutation(tmp: Path):
+    print("\n[test] iterate audit — modifying an existing node should FAIL_AUDIT")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        # Create a valid new node …
+        write_work(
+            cwd, 2, "good_new",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+        )
+        # … but ALSO illegally rewrite an existing node's report.md.
+        (cwd / "nodes" / "w1_baseline" / "report.md").write_text("MUTATED")
+        return "wrote w2 and overwrote w1"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    assert_true(
+        any("w1_baseline" in e and "modified during round" in e for e in rr.audit_errors),
+        "audit should flag w1_baseline mutation",
+    )
+
+
+def test_dashboard_renders_metrics(tmp: Path):
+    print("\n[test] dashboard renders metric columns + lineage")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline", metrics={"mean_abs_err": 0.012, "bytes_per_element": 1.0})
+    write_work(
+        tmp, 2, "improved",
+        parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+        metrics={"mean_abs_err": 0.008, "bytes_per_element": 0.6},
+    )
+    dashboard.regenerate(tmp, metric_names=["mean_abs_err", "bytes_per_element"])
+    txt = (tmp / "dashboard.md").read_text()
+    assert_true("0.012" in txt, "baseline mae missing from dashboard")
+    assert_true("0.008" in txt, "improved mae missing from dashboard")
+    assert_true("w1_baseline` → `w2_improved" in txt, "lineage edge missing")
+    print("  dashboard contains metrics + lineage — OK")
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        try:
+            test_spec_phase(tmp)
+            test_bootstrap_phase(tmp)
+            test_bootstrap_audit_catches_missing_metrics(tmp)
+            test_iterate_round_paper_node(tmp)
+            test_iterate_round_propose_work(tmp)
+            test_iterate_audit_catches_merge_with_one_parent(tmp)
+            test_iterate_audit_catches_dangling_parent(tmp)
+            test_iterate_audit_catches_missing_metric_keys(tmp)
+            test_iterate_audit_catches_non_numeric_metric(tmp)
+            test_iterate_audit_catches_multiple_new_nodes(tmp)
+            test_audit_snapshot_ignores_pycache(tmp)
+            test_iterate_injects_guidance_block(tmp)
+            test_iterate_audit_catches_existing_node_mutation(tmp)
+            test_iterate_review_retry_then_pass(tmp)
+            test_dashboard_renders_metrics(tmp)
+        except AssertionError as e:
+            print(f"\nFAIL: {e}")
+            return 1
+    print("\n--- all e2e mock tests passed ---")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
