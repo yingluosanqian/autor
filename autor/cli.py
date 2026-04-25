@@ -218,6 +218,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             model=args.model,
             worker_timeout_sec=args.timeout_sec,
             reviewer_timeout_sec=args.timeout_sec,
+            forced_add_paper_period=args.forced_add_paper_period,
             on_round_done=_on_round,
         )
     finally:
@@ -356,6 +357,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="number of concurrent slot processes (default: 1; recommended 1-5). "
              "All slots share the same `--rounds` budget. LLM calls and code "
              "execution overlap; reservations are serialised via fcntl.",
+    )
+    run_p.add_argument(
+        "--forced-add-paper-period", type=int, default=4,
+        help="every Nth round (round_index 0, N, 2N, ...) the worker is required "
+             "to pick action=add_paper, regardless of what the graph state would "
+             "suggest. Keeps the paper pool growing in step with work nodes. "
+             "Default 4. Pass 0 to disable.",
     )
     run_p.set_defaults(func=_cmd_run)
 

@@ -303,7 +303,7 @@ def test_iterate_round_paper_node(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     assert_eq(len(rep.rounds), 1, "rounds count")
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id} type={rr.new_node_type}")
@@ -344,7 +344,7 @@ def test_iterate_round_propose_work(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id}")
     if rr.audit_errors:
@@ -378,7 +378,7 @@ def test_iterate_audit_catches_merge_with_one_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -412,7 +412,7 @@ def test_iterate_audit_catches_dangling_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -462,7 +462,7 @@ def test_iterate_review_retry_then_pass(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=3)
+    rep = iterate.run(tmp, rounds=1, max_retries=3, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} attempts={rr.review_attempts} new_node={rr.new_node_id}")
     assert_eq(rr.status, "OK", "round status")
@@ -498,7 +498,7 @@ def test_iterate_audit_catches_missing_metric_keys(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -539,7 +539,7 @@ def test_iterate_audit_catches_non_numeric_metric(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -577,7 +577,7 @@ def test_iterate_audit_catches_multiple_new_nodes(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -633,7 +633,7 @@ def test_iterate_injects_guidance_block(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  status={rr.status}; worker prompt has guidance? "
           f"{'FOCUS_ON_STORAGE_AXIS_PLEASE' in captured['worker_prompt']}")
@@ -650,6 +650,94 @@ def test_iterate_injects_guidance_block(tmp: Path):
         "FOCUS_ON_STORAGE_AXIS_PLEASE" in captured["reviewer_prompt"],
         "reviewer prompt should also see guidance",
     )
+
+
+def test_iterate_round_mode_forces_add_paper_at_period(tmp: Path):
+    print("\n[test] iterate round mode — forced add_paper at round_index%4==0")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    captured: dict[str, str] = {}
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        captured["worker_prompt"] = prompt
+        # Worker IGNORES the mandate and produces a work node. Audit should fail.
+        write_work(
+            cwd, 2, "rebel",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+        )
+        return "ignoring mandate"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    # Force is ON by default (period=4); round_index 0 should be forced.
+    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rr = rep.rounds[0]
+    print(f"  worker_prompt has MANDATORY?: "
+          f"{'MANDATORY action this round' in captured['worker_prompt']}")
+    print(f"  status={rr.status} audit_errors={rr.audit_errors}")
+    assert_true(
+        "MANDATORY action this round: `add_paper`" in captured["worker_prompt"],
+        "worker prompt should carry MANDATORY directive",
+    )
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT for ignored mandate")
+    assert_true(
+        any("required action='add_paper'" in e for e in rr.audit_errors),
+        "audit should flag missed add_paper mandate",
+    )
+
+
+def test_iterate_round_mode_period_0_disables(tmp: Path):
+    print("\n[test] iterate round mode — period=0 disables forcing")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    captured: dict[str, str] = {}
+
+    def worker_turn1(cwd: Path, prompt: str) -> str:
+        captured["worker_prompt"] = prompt
+        write_work(
+            cwd, 2, "free",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+        )
+        return "free choice"
+
+    def reviewer_turn1(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
+    rr = rep.rounds[0]
+    print(f"  worker_prompt has Free choice?: "
+          f"{'Free choice this round' in captured['worker_prompt']}")
+    print(f"  status={rr.status}")
+    assert_true(
+        "Free choice this round" in captured["worker_prompt"],
+        "with period=0, prompt should say Free choice",
+    )
+    assert_eq(rr.status, "OK", "with period=0, propose_work should commit")
 
 
 def test_iterate_audit_catches_existing_node_mutation(tmp: Path):
@@ -679,7 +767,7 @@ def test_iterate_audit_catches_existing_node_mutation(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -719,6 +807,8 @@ def main() -> int:
             test_iterate_round_propose_work(tmp)
             test_iterate_audit_catches_merge_with_one_parent(tmp)
             test_iterate_audit_catches_dangling_parent(tmp)
+            test_iterate_round_mode_forces_add_paper_at_period(tmp)
+            test_iterate_round_mode_period_0_disables(tmp)
             test_iterate_audit_catches_missing_metric_keys(tmp)
             test_iterate_audit_catches_non_numeric_metric(tmp)
             test_iterate_audit_catches_multiple_new_nodes(tmp)

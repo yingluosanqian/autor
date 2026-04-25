@@ -64,6 +64,9 @@ GRAPH_SUMMARY_PLACEHOLDER = "<<GRAPH_SUMMARY>>"
 ASSIGNED_N_PLACEHOLDER = "<<ASSIGNED_N>>"
 SPEC_MD_PLACEHOLDER = "<<SPEC_MD>>"
 HUMAN_GUIDANCE_PLACEHOLDER = "<<HUMAN_GUIDANCE>>"
+ROUND_MODE_PLACEHOLDER = "<<ROUND_MODE>>"
+
+FORCED_ADD_PAPER_PERIOD = 4   # every Nth round in this run forces add_paper
 
 
 @dataclass
@@ -109,6 +112,7 @@ def run(
     reviewer_timeout_sec: float = 3600.0,
     log_dir: Path | str | None = None,
     on_round_done: Callable[[RoundReport], None] | None = None,
+    forced_add_paper_period: int = FORCED_ADD_PAPER_PERIOD,
 ) -> IterateReport:
     """Run `rounds` total iterate cycles, with `parallel` slots concurrently.
 
@@ -152,6 +156,7 @@ def run(
         model=model,
         worker_timeout_sec=worker_timeout_sec,
         reviewer_timeout_sec=reviewer_timeout_sec,
+        forced_add_paper_period=forced_add_paper_period,
     )
 
     if parallel == 1:
@@ -218,6 +223,7 @@ def _one_round(
     worker_timeout_sec: float,
     reviewer_timeout_sec: float,
     require_metric_keys: bool = True,
+    forced_add_paper_period: int = FORCED_ADD_PAPER_PERIOD,
 ) -> RoundReport:
     res = open_reservation(task_dir)
     log.info("iterate round %d: reserved N=%d (%s)", round_index, res.reserved_n, res.reservation_id)
@@ -225,6 +231,9 @@ def _one_round(
     records = scan_nodes(task_dir)
     summary = format_graph_summary(records, metric_names=metric_names)
     guidance_block = guidance_mod.render_for_prompt(task_dir)
+    round_mode_block, forced_add_paper = _round_mode_block(
+        round_index, period=forced_add_paper_period
+    )
 
     pre_node_ids = {r.node_id for r in records}
     pre_snapshots = {r.node_id: _snapshot_node_dir(task_dir / "nodes" / r.node_id)
@@ -235,6 +244,7 @@ def _one_round(
         .replace(SPEC_MD_PLACEHOLDER, spec_text)
         .replace(GRAPH_SUMMARY_PLACEHOLDER, summary)
         .replace(HUMAN_GUIDANCE_PLACEHOLDER, guidance_block)
+        .replace(ROUND_MODE_PLACEHOLDER, round_mode_block)
         .replace(ASSIGNED_N_PLACEHOLDER, str(res.reserved_n))
     )
     reviewer_initial = (
@@ -242,6 +252,7 @@ def _one_round(
         .replace(SPEC_MD_PLACEHOLDER, spec_text)
         .replace(GRAPH_SUMMARY_PLACEHOLDER, summary)
         .replace(HUMAN_GUIDANCE_PLACEHOLDER, guidance_block)
+        .replace(ROUND_MODE_PLACEHOLDER, round_mode_block)
         .replace(ASSIGNED_N_PLACEHOLDER, str(res.reserved_n))
     )
 
@@ -342,6 +353,12 @@ def _one_round(
             f"{res.reserved_n}: {[new_node, *extra_new_nodes]}; "
             f"only one node is allowed per round"
         )
+    if forced_add_paper and _type_for(new_node) != NODE_TYPE_PAPER:
+        audit_errors.append(
+            f"round_index {round_index} required action='add_paper' "
+            f"(every {FORCED_ADD_PAPER_PERIOD} rounds), but worker produced "
+            f"a {_type_for(new_node)} node {new_node!r}"
+        )
     if audit_errors:
         close_reservation(
             task_dir,
@@ -374,6 +391,49 @@ def _one_round(
         review_status=review.status,
         review_attempts=review.attempts,
     )
+
+
+def _round_mode_block(
+    round_index: int,
+    *,
+    period: int = FORCED_ADD_PAPER_PERIOD,
+) -> tuple[str, bool]:
+    """Return (markdown_block, forced_add_paper) for this round.
+
+    Every `period`-th round in this run (round_index 0, period, 2*period, …)
+    the worker is required to pick `add_paper`. Pass `period=0` to disable
+    the forcing entirely (useful for tests or short manual runs).
+    """
+    forced = period > 0 and (round_index % period) == 0
+    if forced:
+        block = (
+            "**MANDATORY action this round: `add_paper`.**\n"
+            "\n"
+            f"This is round {round_index} in the current run, and the\n"
+            f"framework forces an `add_paper` action every "
+            f"{period} rounds to keep the paper pool\n"
+            "growing in step with the work-node DAG. You MUST pick\n"
+            "`add_paper` and write a paper node at\n"
+            "`nodes/p<<ASSIGNED_N>>_<tag>/`. Do NOT pick `propose_work`\n"
+            "or `merge_works` this round — the audit will fail it.\n"
+            "\n"
+            "Bias toward broad coverage: if the existing pool clusters\n"
+            "on one angle (e.g. only post-training quantization), look\n"
+            "for an orthogonal angle — vector / product quantization,\n"
+            "predictive coding, learned codebooks, transform coding,\n"
+            "double-quantized scales, structured sparsity, lossless\n"
+            "compression theory, etc. The point of the periodic forcing\n"
+            "is to import knowledge the work-node search has not\n"
+            "discovered organically.\n"
+        )
+    else:
+        block = (
+            "**Free choice this round** — pick whichever of `add_paper` /\n"
+            "`propose_work` / `merge_works` best advances the graph. Bear\n"
+            "in mind the diversity preference described below: a fresh\n"
+            "axis beats yet another stack of the same techniques.\n"
+        )
+    return block, forced
 
 
 def _find_new_nodes(

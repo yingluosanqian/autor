@@ -25,6 +25,56 @@ existing node.
 
 ---
 
+# Round mode
+
+<<ROUND_MODE>>
+
+---
+
+# Diversity preference (advisory but strong)
+
+Survey the `techniques` field of every existing work node in the graph
+state below. If your initial instinct overlaps ≥ 2 techniques tags
+with the last 3 committed work nodes, **the framework prefers you
+switch to something different**. "Different" means:
+
+- a method **family** that hasn't appeared yet — e.g. if the graph has
+  only `uniform_quant` / `nf4_codebook` + `huffman`, consider:
+  vector quantization, **product quantization**, predictive / delta
+  coding, learned codebooks (k-means on input), transform coding (DCT
+  / Hadamard before quant), structured sparsity, **double quantization
+  of block scales** (the QLoRA insight), per-head / per-channel
+  scaling, etc.
+- OR a previously-unused **structural axis** — e.g. blockwise quant
+  always uses `block_size=64` and `fp16` scales, so try `block_size ∈
+  {16, 32, 128}` or `bfloat16` / `fp8` scales.
+
+A "safe" merge that just stacks two existing techniques (e.g.
+`bitX_quant + huffman`) is **fine but underwhelming** if every prior
+merge already does this. Prefer a propose_work that explores a fresh
+axis.
+
+It is acceptable to fail. A high-variance node that crashes is more
+informative than the 4th near-duplicate of an existing pattern. Lean
+into ambitious methods even when you suspect they will Pareto-lose
+the safer alternative.
+
+---
+
+# Reading parent papers
+
+When you cite a paper as `implements` / `inspired_by` / `cites`, it is
+**strongly recommended** that you actually `Read` that paper's
+`abstract.md` AND `key_idea.md` in full before writing your own code.
+The graph summary below only gives titles + a short notes excerpt;
+the real method details live in those files.
+
+You may skip this for famously-known papers (e.g. QLoRA), but for any
+paper whose techniques you don't already remember exactly, reading
+beats guessing.
+
+---
+
 # Choose exactly one action
 
 Read the graph state below. Reason explicitly about where the most

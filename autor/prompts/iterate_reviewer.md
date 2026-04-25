@@ -8,6 +8,16 @@ Your job is a single VERDICT line at the end of your reply.
 
 ---
 
+# Round mode (the worker saw this)
+
+<<ROUND_MODE>>
+
+If the round-mode block above said the worker MUST `add_paper` and
+the worker instead produced a `propose_work` / `merge_works` node,
+that is a contract violation — RETRY.
+
+---
+
 # What to check
 
 ## On-disk shape
