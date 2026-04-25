@@ -1,28 +1,38 @@
-我们要研究 **FP8 KV cache 的磁盘存储压缩**，但是评估精度必须在 **FP32（real-value）域上**进行，**不是** FP8 元素值之间的距离。
+我们要研究 **真实 LLM KV cache 的磁盘存储压缩**。评估精度在 **FP32 实数域**，不是 FP8 元素域。
 
-## 场景
+## 研究问题
 
 LLM 推理中 KV cache 是 FP8（per-tensor symmetric quant）格式的热数据。
-冷会话时希望换出到磁盘以释放显存/主机内存。问题是 FP8 直接落盘每元素仍占
-1 byte，长上下文/多用户场景下磁盘成本显著。需要进一步压缩，并且能在重新
-激活会话时恢复成可用 FP8 喂回推理路径——但**质量评估必须看最底层的实数
-失真**，不是 FP8 编码值之间的差。
+冷会话时希望换出到磁盘释放显存/主机内存。FP8 直接落盘每元素 1 byte，
+长上下文/多用户场景磁盘成本仍显著。需要进一步压缩、并能在重激活时恢复
+成可用形式喂回推理。
 
-## 数据生成（每次评估的起点）
+研究目标：**在精度损失（FP32 实数域）和磁盘存储成本（bytes/element）
+之间找到优于现有发表方法的 trade-off 点**。
 
-整个评估始于一个**实数（FP32）张量** `x_fp32`：
+不是 toy 问题——目标是越过已发表 SOTA 的 Pareto 包络。
 
-1. 固定种子 `seed=0`，用 `numpy.default_rng(0).standard_normal(shape).astype(float32)`
-   生成 `x_fp32`，shape `[1, 32, 4096, 128]`。这就是**原始数据**——所有最终
-   误差都参照它。
-2. 计算 per-tensor symmetric quant scale：
-   `scale = float(np.max(np.abs(x_fp32))) / FP8_E4M3_MAX`，其中 `FP8_E4M3_MAX = 448.0`。
-3. 量化得到 FP8 张量：
-   `x_fp8 = torch.from_numpy(x_fp32 / scale).to(torch.float8_e4m3fn)`。
-4. **`x_fp8` 和 `scale` 一起作为 codec 的输入。** scale 是已知的 metadata。
+## 评估数据：bootstrap 阶段由 AI 决定具体协议
 
-注意：步骤 1-3 在 codec 外部完成，不计入 codec 字节数。从步骤 4 开始才是
-codec 的工作。
+合成高斯数据没有 outlier、没有 channel 异质性，对偏向 outlier-aware 方法
+的现有 SOTA（KIVI、KVQuant）不公平。所以本任务**评估输入必须是真实的
+LLM KV cache dump**，不是合成数据。
+
+具体协议（哪个开源模型、哪些 prompt、哪些层、多少 token、fp16 还是 fp8、
+单 tensor 还是多 tensor 平均）由 bootstrap 阶段的 worker 自行决定，目标
+是"在 bootstrap budget 内尽可能贴近真实推理路径上 KV cache 的统计结构"。
+不需要完美——关键约束：
+
+- 必须从一个**真实的开源 LLM**（如 Llama-3.2、Qwen、Phi 等）的真实推理过程
+  dump 出来，不是合成
+- 必须**确定性可复现**（固定模型权重、固定 prompt、固定 seed）
+- 必须**保留 outlier 结构** —— 真实 KV cache 在某些 channel 上有重 outlier，
+  这是评价 outlier-aware 压缩方法的关键信号源
+- 数据生成代码保存在 `data/prepare.py`，dump 出的张量保存在
+  `data/kv_truth.pt`（或类似 PyTorch 张量格式），所有后续 codec 评估
+  都基于同一份 dump
+- 数据应足够大以让 metric 稳定（建议 ≥1M elements），但小到能在 CPU 上
+  分钟级别压缩+解压（建议 ≤100M elements）
 
 ## Codec 接口契约
 
@@ -33,89 +43,61 @@ def decompress(blob: bytes) -> torch.Tensor: ...   # 返回 fp32 实数张量
 
 **关键要求**：
 
-- `compress` 输出的 `blob` **必须自包含**一切解压所需信息——包括但不限于
-  `scale`、shape、dtype tag、codebook、blockwise scales、headers……
-  **scale 也算 codec 字节开销**（不可通过外部参数传给 decompress）。
-- `decompress` **直接返回实数 FP32 张量**，shape 与原 `x_fp32` 相同。codec
-  内部负责执行"解压 → 反量化（乘 scale）"的全过程。
-- `decompress` 只接受 `blob` 一个参数，不接受外部 scale。
+- `compress` 输出 `blob` **必须自包含**一切解压所需信息——scale、shape、
+  dtype tag、codebook、headers……都打包进 blob
+- `decompress` **直接返回 fp32 实数张量**，shape 与 ground truth 相同
+- `decompress` 只接受 `blob` 一个参数，不接受外部 scale
 
-这模拟了真实场景：磁盘上只有 `compressed.bin`，重新加载会话时整张张量必须
-能从这一个文件完整恢复。
+模拟真实场景：磁盘上只有 `compressed.bin`，重新加载会话时整张张量必须
+从这一个文件完整恢复。
 
-## 评估协议（在 FP32 域上）
+## 评估协议
 
-每个 work node 的 `code/run.py` 必须执行：
+每个 work node 的 `code/run.py`：
 
-1. 用上面"数据生成"步骤生成 `x_fp32`、`scale`、`x_fp8`。
+1. 从 `tasks/<name>/data/kv_truth.pt` 加载 ground truth（fp32 张量 + 已经
+   计算好的 fp8 量化 + scale）。**所有节点共享同一份输入。**
 2. `blob = compress(x_fp8, scale)`
-3. 把 `blob` 写到节点目录下的 `compressed.bin`，再读回 `blob_read`，断言
-   `blob_read == blob`。
-4. `x_recovered = decompress(blob_read)`，要求 dtype 是 `torch.float32`、
-   shape 与 `x_fp32` 相同。
-5. 在 **FP32 实数域**计算误差：
-   - `diff = (x_recovered.to(float32) - x_fp32).abs()`
-   - `mean_abs_err = diff.mean().item()`        # 主指标，越小越好
-   - `max_abs_err = diff.max().item()`          # 主指标，越小越好
-6. `bytes_per_element = len(blob) / x_fp32.numel()`     # 主指标，越小越好
+3. 写盘 `compressed.bin`、读回、断言 round-trip 字节相等
+4. `x_recovered = decompress(blob_read)` (fp32, 同 shape)
+5. **FP32 实数域上**算误差：
+   - `mean_abs_err = (x_recovered - x_fp32_ground_truth).abs().mean()`
+   - `max_abs_err  = (x_recovered - x_fp32_ground_truth).abs().max()`
+6. `bytes_per_element = len(blob) / x_fp32_ground_truth.numel()`
 
-## 主指标（参与 Pareto 前沿）
+## 主指标（Pareto）
 
 | name | direction | unit | 含义 |
 |---|---|---|---|
-| `mean_abs_err` | lower | float32 unit | 实数域上逐元素 abs 误差的均值 |
-| `max_abs_err` | lower | float32 unit | 实数域上逐元素 abs 误差的最大值 |
-| `bytes_per_element` | lower | bytes | `len(blob) / numel`，含全部 side-channel |
+| `mean_abs_err` | lower | float32 unit | 实数域误差均值 |
+| `max_abs_err` | lower | float32 unit | 实数域误差最大值 |
+| `bytes_per_element` | lower | bytes | `len(blob) / numel`，含全部 metadata |
 
-## 诊断指标（dashboard 展示，不进 Pareto）
+## Baseline 参照系（关键）
 
-可选地也报告"FP8 域距离"作为**诊断**——帮助理解 codec 内部行为，但**不
-作为评估目标**：
+bootstrap 阶段在创建 baseline work 节点时，**必须包含 ≥1 个已发表 SOTA
+方法的实现**（如 KIVI / KVQuant / Coupled Quantization / AQLM / QuIP#
+等），meta.json 标 `provenance: "published_baseline_port"`。这些节点的
+metric 在 dashboard 上画出"已发表方法包络线"，作为 iterate 阶段 Pareto
+推进的客观参照。
 
-| name | direction | unit | 含义 |
-|---|---|---|---|
-| `fp8_domain_mae` | (diagnostic) | fp8 element units | `mean(\|x_fp8_recovered.to(f32) - x_fp8.to(f32)\|)`，需要 codec 中间也能拿到 FP8 重建结果 |
+bootstrap 在 budget（默认 4 小时）内尽可能多地实现 SOTA baseline，
+最少 1 个。AI 自决先 port 哪个、port 几个。port 不必完美还原原 paper，
+"在我们 task 上的合理近似"即可，meta.json 里说明 port 的取舍。
 
-如果某个 codec 不产生中间 FP8（如直接从 blob 出 fp32），这个诊断指标可以省略。
+## 范围
 
-## 重要的精度损失分解
+**In scope**：任何能减小 (mean_abs_err, max_abs_err, bytes_per_element)
+三元组的方法，目标是越过 published baseline 包络。
 
-注意整个 pipeline 实际上有**两段精度损失**：
-
-1. **量化损失**：`x_fp32 → x_fp8`（在 codec 之外发生，所有 codec 都共享）
-2. **压缩损失**：`compress → decompress` 引入的额外失真
-
-我们关心的是 `x_fp32 → x_recovered` 的**总误差**——量化损失 + 压缩损失之和。
-这意味着即使是"完全无损 FP8 round-trip"的 codec（identity baseline），
-在 FP32 域上也**有非零误差**——那个误差就是 FP8 量化误差本身，是所有方法
-的下界。
-
-## 范围与边界
-
-- **In scope**：任何能减小 (mean_abs_err, max_abs_err, bytes_per_element)
-  三元组的方法，包括但不限于：
-  - 进一步 quantize 到更低 bit width（int4 / int3 / fp4 / nf4 / 2-bit）
-  - blockwise / vector / product quantization + codebook
-  - 学习 codebook（k-means on data）
-  - 低秩分解
-  - 熵编码 / 字典压缩
-  - outlier-aware sparse + dense 混合
-  - 直接操作 FP8 字节布局（mantissa 截断等）
-  - 上述方法的组合
-  - 任何利用 KV cache 结构 `[B, H, S, D]` 的方法（per-head, per-channel,
-    per-token 处理等）
-- **Out of scope**：
-  - 修改上游模型的训练或量化配方
-  - GPU 解压路径的 latency 优化（v1 用 CPU 跑，latency 不计）
-  - 跨张量共享存储（每张张量独立压缩）
-  - 任何"只在 FP8 域上看起来好但 FP32 域上变差"的 codec —— 评估只看 FP32 域
+**Out of scope**：
+- 修改上游模型训练或量化配方
+- GPU 解压 latency（v1 用 CPU 跑）
+- 跨张量共享存储
 
 ## 实现约束
 
-- CPU only，Python ≥ 3.9。允许 `numpy`、CPU 版 `torch`（用于 FP8 dtype +
-  fp32 算术）、纯 stdlib。其他第三方库不允许引入，避免把"压缩比"问题外包给
-  重型依赖。
-- 每个 work node 的 `code/run.py` 必须确定性（固定种子）、必须真实执行、
-  实际产出 `report_metrics.json`，不允许 stub 数字。
-- `decompress` 不接受外部参数（除 `blob`），任何"忘记把 scale 写进 blob 还
-  从全局变量读"等绕过都不允许——audit 会发现。
+- CPU only，Python ≥ 3.9，允许 `numpy` / `torch` CPU / `transformers`
+  （bootstrap 需要它做 KV dump）/ stdlib
+- 每个 work node `code/run.py` 必须确定性，必须真实执行
+- `decompress` 不接受外部参数（除 `blob`）

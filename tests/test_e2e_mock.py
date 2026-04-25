@@ -73,23 +73,33 @@ def _install_mock_backend(
 ):
     """Monkey-patch make_session to return scripted MockSessions.
 
+    The worker / reviewer scripts are SHARED across all sessions
+    created during this test (via mutable list reference, not copy).
+    This is needed because multi-phase bootstrap creates a fresh
+    worker session per sub-phase, but the test wants each successive
+    sub-phase to consume the next scripted response.
+
     Patches the symbol in BOTH `review_loop` (used by the review-loop
     driver) and `iterate` (used by the new worker-session lifecycle
     state). Also resets the parallel-mode pid cache so a previous test
     run's WorkerSessionState doesn't leak into this one.
     """
     sessions = {"worker": None, "reviewer": None, "spec": None}
+    # Single shared list per role — every session points at the same
+    # underlying list, so `pop(0)` in one session is visible to the next.
+    shared_worker_script = list(worker_script)
+    shared_reviewer_script = list(reviewer_script)
 
     def fake_make_session(cwd, *, sandbox="workspace-write", **_):
         s = MockSession(cwd, sandbox=sandbox)
         if sandbox == "danger-full-access":
-            s.script = list(worker_script)
+            s.script = shared_worker_script
             sessions["worker"] = s
         elif sandbox == "read-only":
-            s.script = list(reviewer_script)
+            s.script = shared_reviewer_script
             sessions["reviewer"] = s
         else:
-            s.script = list(worker_script)
+            s.script = shared_worker_script
             sessions["spec"] = s
         return s
 
@@ -230,57 +240,176 @@ def test_spec_phase(tmp: Path):
     print(f"  read_metric_names → {metric_names}")
 
 
+def _write_mock_kv_truth(data_dir: Path) -> None:
+    """Write a tiny but contract-valid kv_truth.pt + manifest + prepare.py."""
+    import torch
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # 1024×1024 = 1_048_576 elements, just over the 1e6 floor
+    torch.manual_seed(0)
+    x_fp32 = torch.randn(1024, 1024, dtype=torch.float32)
+    # Inject a few outliers to make max/std ratio exceed 5
+    x_fp32.view(-1)[:8] = 50.0
+    scale = float(x_fp32.abs().max() / 448.0)
+    x_fp8 = (x_fp32 / scale).to(torch.float8_e4m3fn)
+    torch.save(
+        {
+            "x_fp32": x_fp32, "x_fp8": x_fp8, "scale": scale,
+            "shape": tuple(x_fp32.shape), "source": "mock",
+        },
+        data_dir / "kv_truth.pt",
+    )
+    (data_dir / "prepare.py").write_text(
+        "# mock prepare.py — actually does not download anything; "
+        "real bootstrap would call model.from_pretrained\n"
+        "from transformers import AutoModelForCausalLM\n"  # cosmetic, audit reads source
+        "import torch\nimport numpy\n"
+    )
+    (data_dir / "manifest.json").write_text(json.dumps({
+        "model": "mock/tiny", "model_revision": "n/a", "prompt": "mock prompt",
+        "n_input_tokens": 16, "layers_dumped": [0], "heads_dumped": "all",
+        "k_or_v": "k", "dtype_in_model": "fp16",
+        "x_fp32_shape": list(x_fp32.shape),
+        "x_fp32_numel": int(x_fp32.numel()),
+        "fp8_quant_scheme": "per_tensor_symmetric_e4m3", "fp8_max": 448.0,
+        "scale": scale, "rng_seed": 0,
+        "rationale": (
+            "mock data prep for testing — preserves outlier structure via "
+            "explicit outlier injection so audit's max/std sanity passes"
+        ),
+    }))
+
+
 def test_bootstrap_phase(tmp: Path):
-    print("\n[test] bootstrap.run end-to-end")
+    print("\n[test] bootstrap.run multi-phase end-to-end")
 
-    def worker_turn1(cwd: Path, prompt: str) -> str:
-        write_paper(cwd, 0, "smoothquant", "SmoothQuant")
-        write_paper(cwd, 1, "nf4", "NF4 blockwise quant")
-        write_paper(cwd, 2, "lowrank", "Low-rank KV")
+    def make_node_metrics(action_provenance: str, mae: float, bpe: float) -> dict:
+        return {
+            "mean_abs_err": mae,
+            "max_abs_err": mae * 4,
+            "bytes_per_element": bpe,
+        }
+
+    # Sub-phase 1: data prep
+    def w_data(cwd: Path, prompt: str) -> str:
+        _write_mock_kv_truth(cwd / "data")
+        return "data prepared"
+
+    # Sub-phase 2: papers
+    def w_papers(cwd: Path, prompt: str) -> str:
+        write_paper(cwd, 0, "kivi", "KIVI 2-bit")
+        write_paper(cwd, 1, "kvquant", "KVQuant")
+        write_paper(cwd, 2, "qlora", "QLoRA NF4")
+        # Set purpose=baseline_candidate for at least one
+        for n, tag in [(0, "kivi"), (1, "kvquant"), (2, "qlora")]:
+            mp = cwd / "nodes" / f"p{n}_{tag}" / "meta.json"
+            m = json.loads(mp.read_text())
+            m["purpose"] = "baseline_candidate"
+            mp.write_text(json.dumps(m))
+        return "papers seeded"
+
+    # Sub-phase 3: simple baseline
+    def w_simple(cwd: Path, prompt: str) -> str:
         write_work(
-            cwd, 3, "baseline",
-            parents=[{"node_id": "p0_smoothquant", "relation": "inspired_by"}],
+            cwd, 3, "baseline_identity",
+            parents=[],
             action="propose_work",
+            metrics=make_node_metrics("simple", 0.018, 1.0),
         )
-        return "Created p0_smoothquant, p1_nf4, p2_lowrank, w3_baseline."
+        # Set provenance
+        mp = cwd / "nodes" / "w3_baseline_identity" / "meta.json"
+        m = json.loads(mp.read_text())
+        m["provenance"] = "simple_baseline"
+        mp.write_text(json.dumps(m))
+        # And compressed.bin
+        (cwd / "nodes" / "w3_baseline_identity" / "compressed.bin").write_bytes(b"\x00" * 1024)
+        return "simple baseline"
 
-    def reviewer_turn1(cwd: Path, prompt: str) -> str:
-        return "Looks good.\nVERDICT: PASS"
+    # Sub-phase 4: SOTA port
+    def w_port(cwd: Path, prompt: str) -> str:
+        write_work(
+            cwd, 4, "kivi_port",
+            parents=[{"node_id": "p0_kivi", "relation": "implements"}],
+            action="propose_work",
+            metrics=make_node_metrics("port", 0.04, 0.3),
+        )
+        mp = cwd / "nodes" / "w4_kivi_port" / "meta.json"
+        m = json.loads(mp.read_text())
+        m["provenance"] = "published_baseline_port"
+        mp.write_text(json.dumps(m))
+        (cwd / "nodes" / "w4_kivi_port" / "compressed.bin").write_bytes(b"\x00" * 256)
+        return "kivi ported"
 
-    fake_make, _ = _install_mock_backend([worker_turn1], [reviewer_turn1])
-    # Patch every module that imported make_session.
-    from autor.phases import bootstrap as bm, review_loop as rl
-    rl.make_session = fake_make
-    br = bootstrap.run(tmp, max_retries=3, log_path=tmp / "_boot.md", model=None)
+    def r_pass(cwd: Path, prompt: str) -> str:
+        return "VERDICT: PASS"
+
+    # Each sub-phase runs in its own review_loop, so each gets its own
+    # worker session. _install_mock_backend creates a fresh session
+    # per make_session call → 4 worker scripts must each be installed
+    # at the right time. Easiest: install once with the script being a
+    # round-robin over all 4 worker functions; sessions consume from
+    # one shared list.
+    workers = [w_data, w_papers, w_simple, w_port]
+    reviewers = [r_pass, r_pass, r_pass, r_pass]
+    fake_make, _ = _install_mock_backend(workers, reviewers)
+
+    # In multi-phase bootstrap, each sub-phase calls make_session twice
+    # (worker + reviewer). The mock helper assigns the full script list
+    # to every new worker session, but each consumes the script in
+    # order → first sub-phase's worker pops w_data, second pops w_papers,
+    # etc. Reviewer sessions independently pop r_pass each time.
+    br = bootstrap.run(
+        tmp, max_retries=3, model=None,
+        worker_timeout_sec=10, reviewer_timeout_sec=10,
+        total_budget_sec=60, sota_min=1,
+    )
     assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
-    assert_eq(len(br.seeded_papers), 3, "seeded papers")
-    assert_eq(len(br.seeded_work), 1, "seeded work")
-    print(f"  papers={br.seeded_papers}, work={br.seeded_work} — OK")
+    print(f"  phases run: {[p.name for p in br.phases]}")
+    print(f"  papers={br.seeded_papers}, work={br.seeded_work}")
+    assert_true(len(br.seeded_papers) >= 3, "≥3 papers seeded")
+    assert_true(len(br.seeded_work) >= 2, "≥2 work nodes (simple + port)")
     assert_true((tmp / "dashboard.md").is_file(), "dashboard.md regenerated")
+    assert_true((tmp / "data" / "kv_truth.pt").is_file(), "data/kv_truth.pt exists")
 
 
 def test_bootstrap_audit_catches_missing_metrics(tmp: Path):
-    print("\n[test] bootstrap audit catches missing report_metrics.json")
+    print("\n[test] bootstrap audit catches missing simple-baseline metrics")
     # Reset disk state
     if (tmp / "nodes").exists():
         shutil.rmtree(tmp / "nodes")
+    if (tmp / "data").exists():
+        shutil.rmtree(tmp / "data")
     write_spec(tmp)
-    write_paper(tmp, 0, "p0")
-    nd = tmp / "nodes" / "w1_baseline"
+    _write_mock_kv_truth(tmp / "data")
+    # 3 papers (one with baseline_candidate purpose)
+    for n, tag in [(0, "kivi"), (1, "kvquant"), (2, "qlora")]:
+        write_paper(tmp, n, tag)
+        mp = tmp / "nodes" / f"p{n}_{tag}" / "meta.json"
+        m = json.loads(mp.read_text())
+        m["purpose"] = "baseline_candidate"
+        mp.write_text(json.dumps(m))
+    # Simple baseline node, but missing report_metrics.json
+    nd = tmp / "nodes" / "w3_baseline_identity"
     nd.mkdir(parents=True)
     (nd / "code").mkdir()
     (nd / "code" / "run.py").write_text("x")
-    (nd / "report.md").write_text("# w1\n")
+    (nd / "report.md").write_text("# w3\n")
+    (nd / "compressed.bin").write_bytes(b"\x00")
     (nd / "meta.json").write_text(json.dumps({
-        "node_id": "w1_baseline", "node_type": "work", "version_index": 1,
-        "parents": [], "action": "propose_work",
+        "node_id": "w3_baseline_identity", "node_type": "work",
+        "version_index": 3, "parents": [], "action": "propose_work",
+        "provenance": "simple_baseline",
     }))
-    # NB: no report_metrics.json
+    # NB: no report_metrics.json, no SOTA port
+
     missing, errors = bootstrap.audit(tmp)
-    print(f"  audit → missing={missing} errors={errors}")
+    print(f"  audit → missing={missing} errors={errors[:3]}{'…' if len(errors)>3 else ''}")
     assert_true(
         any("report_metrics.json" in e for e in errors),
         "audit should flag missing report_metrics.json",
+    )
+    assert_true(
+        any("published_baseline_port" in e for e in errors),
+        "audit should flag missing SOTA port",
     )
 
 

@@ -124,21 +124,31 @@ def _cmd_new(args: argparse.Namespace) -> int:
         print("[boot ] bootstrap already complete — skipping")
         return 0
 
-    print("[boot ] running bootstrap (may take several minutes)…")
+    print(
+        f"[boot ] running multi-phase bootstrap (budget {args.bootstrap_budget_sec/3600:.1f}h)…"
+    )
     br = bootstrap.run(
         task_dir,
         max_retries=args.bootstrap_max_retries,
-        log_path=task_dir / "_bootstrap_log.md",
         model=args.model,
         worker_timeout_sec=args.timeout_sec,
         reviewer_timeout_sec=args.timeout_sec,
+        total_budget_sec=args.bootstrap_budget_sec,
     )
-    print(
-        f"[boot ] status={br.status} review={br.review.status} "
-        f"attempts={br.review.attempts} turns={len(br.review.transcript)}"
-    )
-    if br.audit_errors:
-        print(f"[boot ] audit_errors: {br.audit_errors}")
+    print(f"[boot ] overall status={br.status}")
+    for sp in br.phases:
+        rev = sp.review
+        rev_status = rev.status if rev is not None else "n/a"
+        rev_attempts = rev.attempts if rev is not None else 0
+        nodes = ", ".join(sp.nodes_committed) if sp.nodes_committed else "-"
+        print(
+            f"[boot ]   sub-phase {sp.name:24} "
+            f"status={sp.status:14} review={rev_status:12} "
+            f"attempts={rev_attempts} nodes=[{nodes}]"
+        )
+        if sp.audit_errors:
+            for e in sp.audit_errors:
+                print(f"[boot ]     audit: {e}")
     if not br.ok:
         return 3
 
@@ -338,7 +348,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     new_p.add_argument(
         "--bootstrap-max-retries", type=int, default=10,
-        help="max worker↔reviewer retries in bootstrap (default: 10)",
+        help="max worker↔reviewer retries per bootstrap sub-phase (default: 10)",
+    )
+    new_p.add_argument(
+        "--bootstrap-budget-sec", type=float, default=14400.0,
+        help="total wall-clock budget for the multi-phase bootstrap, in "
+             "seconds (default: 14400 = 4h). Sub-phases 1-3 (data prep, "
+             "papers, simple baseline) always run; the SOTA-port loop "
+             "(sub-phase 4) stops launching new ports when this budget is "
+             "exhausted, but always tries at least 1.",
     )
     new_p.set_defaults(func=_cmd_new)
 
