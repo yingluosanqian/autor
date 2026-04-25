@@ -28,3 +28,4 @@ tasks/*/spec.md
 
 # Claude Code runtime
 .claude/
+tasks/*/.codex
