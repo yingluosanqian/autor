@@ -163,6 +163,32 @@ def _audit_data_prep(task_dir: Path) -> list[str]:
             "data/manifest.json must include a non-trivial 'rationale' field "
             "(≥ 10 chars) describing the protocol decisions"
         )
+
+    # Hard-check required_data_fields from spec.md frontmatter.
+    # For each declared (key, expected) pair, the manifest must either
+    # contain that exact value OR record a deviation whose clause is
+    # 'required_data_fields/<key>'. Silent mismatch is rejected.
+    required = dashboard.read_required_data_fields(task_dir)
+    if required:
+        deviation_clauses = {
+            str(d.get("clause", ""))
+            for d in (manifest.get("deviations") or [])
+            if isinstance(d, dict)
+        }
+        for field, expected in required.items():
+            clause_key = f"required_data_fields/{field}"
+            actual = manifest.get(field)
+            actual_str = str(actual) if actual is not None else None
+            if actual_str == expected:
+                continue
+            if clause_key in deviation_clauses:
+                continue
+            errors.append(
+                f"spec.md required_data_fields/{field}={expected!r} but "
+                f"manifest has {actual!r}. If this substitution is intentional, "
+                f"record a deviation with clause='{clause_key}' and rerun; "
+                f"otherwise fix prepare.py."
+            )
     return errors
 
 

@@ -53,6 +53,21 @@ Otherwise, your job is to:
   `rationale` field describing the choices you made and why, and
   the fields the contract specifies.
 
+# Hard-checked required fields (framework audit)
+
+Look at `spec.md`'s frontmatter for a `required_data_fields:` block.
+Any field listed there is **hard-checked** by the framework's audit
+step against `data/manifest.json`'s top-level fields. If the manifest
+value doesn't literally match, the audit rejects unless you record
+a matching deviation entry (see next section). This protects against
+silent substitution of dtypes / schemes / data sources the user
+explicitly pinned.
+
+Concretely: if `required_data_fields:` contains `dtype: foo`, then
+`data/manifest.json` must either contain `"dtype": "foo"` (exact
+string match) or contain a `deviations[]` entry with
+`"clause": "required_data_fields/dtype"`.
+
 # Deviations — when you can't satisfy a clause exactly
 
 Per spec.md's framework-level **Deviation convention**, if you find

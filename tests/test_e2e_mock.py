@@ -767,6 +767,58 @@ def test_iterate_injects_guidance_block(tmp: Path):
     )
 
 
+def test_data_prep_audit_rejects_silent_substitution(tmp: Path):
+    """If spec frontmatter declares required_data_fields and manifest
+    doesn't match (and no matching deviation), audit must reject."""
+    print("\n[test] data prep audit hard-checks required_data_fields")
+    if (tmp / "data").exists():
+        shutil.rmtree(tmp / "data")
+    if (tmp / "nodes").exists():
+        shutil.rmtree(tmp / "nodes")
+    # spec with strict required_data_fields
+    (tmp / "spec.md").write_text(
+        "---\n"
+        "task: x\n"
+        "metrics:\n"
+        "  - name: m\n"
+        "    direction: lower\n"
+        "required_data_fields:\n"
+        "  dtype: float8_e4m3fn\n"
+        "---\n"
+        "# Spec\nx\n"
+    )
+    # manifest with silent INT8 substitution (no deviation)
+    (tmp / "data").mkdir()
+    (tmp / "data" / "manifest.json").write_text(json.dumps({
+        "rationale": "AI silently used int8 because float8 too hard",
+        "dtype": "int8",
+    }))
+    errs = bootstrap._audit_data_prep(tmp)
+    print(f"  audit errors: {errs}")
+    assert_true(
+        any("required_data_fields/dtype" in e for e in errs),
+        "audit should reject silent substitution",
+    )
+
+    # Now record a deviation — audit should accept
+    (tmp / "data" / "manifest.json").write_text(json.dumps({
+        "rationale": "AI declared the substitution explicitly",
+        "dtype": "int8",
+        "deviations": [{
+            "clause": "required_data_fields/dtype",
+            "actual": "int8",
+            "reason": "torch.float8_e4m3fn rounding kernel missing on CPU",
+            "expected_impact": "FP8-spacing-specific methods inapplicable",
+        }],
+    }))
+    errs = bootstrap._audit_data_prep(tmp)
+    print(f"  audit errors after deviation declared: {errs}")
+    assert_true(
+        not any("required_data_fields/dtype" in e for e in errs),
+        "audit should accept declared deviation",
+    )
+
+
 def test_bootstrap_surfaces_data_deviations(tmp: Path):
     print("\n[test] bootstrap surfaces deviations recorded in manifest.json")
     shutil.rmtree(tmp / "nodes", ignore_errors=True)
@@ -1073,6 +1125,7 @@ def main() -> int:
             test_iterate_round_propose_work(tmp)
             test_iterate_audit_catches_merge_with_one_parent(tmp)
             test_iterate_audit_catches_dangling_parent(tmp)
+            test_data_prep_audit_rejects_silent_substitution(tmp)
             test_bootstrap_surfaces_data_deviations(tmp)
             test_self_critique_flips_pass_to_retry(tmp)
             test_iterate_round_mode_forces_add_paper_at_period(tmp)

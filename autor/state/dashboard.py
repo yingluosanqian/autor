@@ -165,6 +165,53 @@ def _read_frontmatter_block(task_dir: Path | str) -> str | None:
     return text[3:end]
 
 
+def read_required_data_fields(task_dir: Path | str) -> dict[str, str]:
+    """Parse `required_data_fields:` block from spec.md frontmatter.
+
+    Format::
+
+        ---
+        ...
+        required_data_fields:
+          dtype: float8_e4m3fn
+          scheme: per_tensor_symmetric
+        ---
+
+    Each entry is a literal-match constraint that data/manifest.json
+    must either satisfy or document via a `deviations[]` entry whose
+    `clause` field is `"required_data_fields/<key>"`.
+
+    Tolerant: returns {} if missing, malformed, or no section.
+    Values returned as strings (the audit string-compares).
+    """
+    block = _read_frontmatter_block(task_dir)
+    if not block:
+        return {}
+    out: dict[str, str] = {}
+    in_section = False
+    for line in block.splitlines():
+        if not line.strip():
+            continue
+        stripped_full = line.lstrip()
+        # Top-level "required_data_fields:" opens the section
+        if not (line.startswith(" ") or line.startswith("\t")):
+            if stripped_full.startswith("required_data_fields:"):
+                in_section = True
+            else:
+                in_section = False
+            continue
+        if not in_section:
+            continue
+        # Inside the section: indented "key: value" lines
+        if ":" in stripped_full and not stripped_full.startswith("-"):
+            k, _, v = stripped_full.partition(":")
+            key = k.strip()
+            val = v.strip().strip("'").strip('"')
+            if key and val:
+                out[key] = val
+    return out
+
+
 def read_metric_directions(task_dir: Path | str) -> dict[str, str]:
     """Return {metric_name: "lower" | "higher"} from spec.md frontmatter.
 

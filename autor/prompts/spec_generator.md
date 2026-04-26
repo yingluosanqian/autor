@@ -60,6 +60,9 @@ metrics:
     unit: <unit_string>          # free-text, e.g. "mean_abs_err", "bytes/element"
     description: <short summary>
   - name: ...
+required_data_fields:            # OPTIONAL — see below
+  <field_name>: <expected_literal_string>
+  ...
 ---
 ```
 
@@ -67,6 +70,40 @@ Pick metrics that capture the **trade-off** the user cares about. If
 the user describes a multi-objective problem (precision vs storage,
 quality vs latency, …), include each axis as a separate metric.
 Do not invent metrics the user did not imply.
+
+### `required_data_fields` (optional, hard-checked)
+
+If the user's input **unambiguously** specifies a particular value
+for some property of the canonical data artefact (a dtype name, a
+quant scheme, a model identifier, a fixed dimension), encode each
+such constraint as a `required_data_fields:` entry. The framework
+will hard-check that `data/manifest.json` literally contains that
+value at audit time; mismatch without an explicit `deviations[]`
+entry whose `clause` is `"required_data_fields/<field_name>"` causes
+RETRY. This is the framework's defence against silent substitution.
+
+When to emit a `required_data_fields` entry:
+
+- The user states a specific dtype the pipeline operates in
+  (e.g. "float8_e4m3fn", "bfloat16", "int4") → emit
+  `dtype: <that_value>`.
+- The user states a specific data source kind (e.g. "real LLM KV
+  cache", "MNIST validation split") → emit `source_kind: <value>`.
+- The user states a fixed quantization scheme name → emit it.
+
+When NOT to emit:
+
+- The user is ambiguous ("a small open-source model", "some
+  representative inputs") — leave it for the worker to decide.
+- The constraint is captured by metric definitions already.
+- The constraint is in section 8a's prose contract but the user's
+  language was qualified or hedged.
+
+The principle: only put something in `required_data_fields` if a
+literal mismatch would mean the implementation is **answering a
+different research question**. For ambiguous or guidance-level
+preferences, keep them in section 8a's prose where the worker has
+flexibility.
 
 After the closing `---`, the rest of `spec.md` follows.
 

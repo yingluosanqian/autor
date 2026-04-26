@@ -205,6 +205,42 @@ def test_summary_with_explicit_metric_names_pads_missing():
 # --------------- dashboard.read_metric_names ---------------
 
 
+def test_read_required_data_fields_basic():
+    print("\n[read_required_data_fields]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        (td / "spec.md").write_text(
+            "---\n"
+            "task: x\n"
+            "metrics:\n"
+            "  - name: m\n"
+            "    direction: lower\n"
+            "required_data_fields:\n"
+            "  dtype: float8_e4m3fn\n"
+            "  scheme: per_tensor_symmetric\n"
+            "---\n"
+            "# body\n"
+        )
+        eq("two fields parsed",
+           dashboard.read_required_data_fields(td),
+           {"dtype": "float8_e4m3fn", "scheme": "per_tensor_symmetric"})
+
+
+def test_read_required_data_fields_absent():
+    print("\n[read_required_data_fields — absent block]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        (td / "spec.md").write_text(
+            "---\n"
+            "task: x\n"
+            "metrics:\n"
+            "  - name: m\n"
+            "    direction: lower\n"
+            "---\n"
+        )
+        eq("returns empty dict", dashboard.read_required_data_fields(td), {})
+
+
 def test_read_metric_names_basic():
     print("\n[read_metric_names]")
     with tempfile.TemporaryDirectory() as t:
@@ -421,6 +457,8 @@ def main() -> int:
     test_summary_handles_dict_and_str_parents()
     test_summary_truncates_when_many_work_nodes()
     test_summary_with_explicit_metric_names_pads_missing()
+    test_read_required_data_fields_basic()
+    test_read_required_data_fields_absent()
     test_read_metric_names_basic()
     test_read_metric_names_no_frontmatter()
     test_read_metric_names_quoted_values()
