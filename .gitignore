@@ -34,3 +34,4 @@ tasks/*/spec.md
 # Claude Code runtime
 .claude/
 tasks/*/.codex
+tasks/*/_review_pareto.png
