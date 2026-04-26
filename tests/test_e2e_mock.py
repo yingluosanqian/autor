@@ -338,6 +338,7 @@ def test_bootstrap_phase(tmp: Path):
         tmp, max_retries=3, model=None,
         worker_timeout_sec=10, reviewer_timeout_sec=10,
         total_budget_sec=0.001, sota_min=1,
+        enable_reviewer_self_critique=False,
     )
     assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
     print(f"  phases run: {[p.name for p in br.phases]}")
@@ -417,7 +418,7 @@ def test_iterate_round_paper_node(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     assert_eq(len(rep.rounds), 1, "rounds count")
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id} type={rr.new_node_type}")
@@ -458,7 +459,7 @@ def test_iterate_round_propose_work(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} new_node={rr.new_node_id}")
     if rr.audit_errors:
@@ -492,7 +493,7 @@ def test_iterate_audit_catches_merge_with_one_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -526,7 +527,7 @@ def test_iterate_audit_catches_dangling_parent(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -576,7 +577,7 @@ def test_iterate_review_retry_then_pass(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=3, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=3, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} attempts={rr.review_attempts} new_node={rr.new_node_id}")
     assert_eq(rr.status, "OK", "round status")
@@ -612,7 +613,7 @@ def test_iterate_audit_catches_missing_metric_keys(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -653,7 +654,7 @@ def test_iterate_audit_catches_non_numeric_metric(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -691,7 +692,7 @@ def test_iterate_audit_catches_multiple_new_nodes(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -747,7 +748,7 @@ def test_iterate_injects_guidance_block(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  status={rr.status}; worker prompt has guidance? "
           f"{'FOCUS_ON_STORAGE_AXIS_PLEASE' in captured['worker_prompt']}")
@@ -764,6 +765,67 @@ def test_iterate_injects_guidance_block(tmp: Path):
         "FOCUS_ON_STORAGE_AXIS_PLEASE" in captured["reviewer_prompt"],
         "reviewer prompt should also see guidance",
     )
+
+
+def test_self_critique_flips_pass_to_retry(tmp: Path):
+    print("\n[test] reviewer self-critique flips PASS → RETRY when issue found")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    if (tmp / "guidance.md").exists():
+        (tmp / "guidance.md").unlink()
+    write_spec(tmp)
+    write_paper(tmp, 0, "p0")
+    write_work(tmp, 1, "baseline")
+
+    def w_first(cwd, prompt):
+        write_work(
+            cwd, 2, "shaky",
+            parents=[{"node_id": "w1_baseline", "relation": "extends"}],
+            action="propose_work",
+        )
+        return "wrote w2_shaky"
+
+    def w_fix(cwd, prompt):
+        # Worker fixes — same node, refreshed timestamp
+        nd = cwd / "nodes" / "w2_shaky"
+        (nd / "report_metrics.json").write_text(
+            '{"mean_abs_err": 0.005, "bytes_per_element": 0.6}'
+        )
+        return "fixed metrics after critique"
+
+    def r_initial_pass(cwd, prompt):
+        return "looks fine\nVERDICT: PASS"
+
+    def r_self_critique_flip(cwd, prompt):
+        # The self-critique pass finds a problem and flips
+        return ("on second look the metrics look stubbed\n"
+                "VERDICT: RETRY")
+
+    def r_recheck_pass(cwd, prompt):
+        return "fix looks good\nVERDICT: PASS"
+
+    def r_recheck_self_critique_pass(cwd, prompt):
+        return "no concrete issue on re-read\nVERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend(
+        [w_first, w_fix],
+        [r_initial_pass, r_self_critique_flip,
+         r_recheck_pass, r_recheck_self_critique_pass],
+    )
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(
+        tmp, rounds=1, max_retries=3,
+        forced_add_paper_period=0, worker_session_max_rounds=1,
+        enable_reviewer_self_critique=True,  # explicitly enabled here
+    )
+    rr = rep.rounds[0]
+    print(f"  status={rr.status}, attempts={rr.review_attempts}")
+    assert_eq(rr.status, "OK", "round eventually OK after critique-driven fix")
+    # 2 reviewer attempts: first attempt PASS→critique flip→fix; second attempt PASS→critique reaffirm
+    assert_eq(rr.review_attempts, 2, "expected 2 reviewer attempts after critique flip")
 
 
 def test_iterate_round_mode_forces_add_paper_at_period(tmp: Path):
@@ -797,7 +859,7 @@ def test_iterate_round_mode_forces_add_paper_at_period(tmp: Path):
     rl.make_session = fake_make
 
     # Force is ON by default (period=4); round_index 0 should be forced.
-    rep = iterate.run(tmp, rounds=1, max_retries=2)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  worker_prompt has MANDATORY?: "
           f"{'MANDATORY action this round' in captured['worker_prompt']}")
@@ -842,7 +904,7 @@ def test_iterate_round_mode_period_0_disables(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  worker_prompt has Free choice?: "
           f"{'Free choice this round' in captured['worker_prompt']}")
@@ -881,7 +943,7 @@ def test_iterate_audit_catches_existing_node_mutation(tmp: Path):
     from autor.phases import review_loop as rl
     rl.make_session = fake_make
 
-    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1)
+    rep = iterate.run(tmp, rounds=1, max_retries=2, forced_add_paper_period=0, worker_session_max_rounds=1, enable_reviewer_self_critique=False)
     rr = rep.rounds[0]
     print(f"  round status={rr.status} audit_errors={rr.audit_errors}")
     assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
@@ -921,6 +983,7 @@ def main() -> int:
             test_iterate_round_propose_work(tmp)
             test_iterate_audit_catches_merge_with_one_parent(tmp)
             test_iterate_audit_catches_dangling_parent(tmp)
+            test_self_critique_flips_pass_to_retry(tmp)
             test_iterate_round_mode_forces_add_paper_at_period(tmp)
             test_iterate_round_mode_period_0_disables(tmp)
             test_iterate_audit_catches_missing_metric_keys(tmp)

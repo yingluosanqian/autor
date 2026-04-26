@@ -151,6 +151,50 @@ def _fmt(v) -> str:
 # --------------- spec metric extraction ---------------
 
 
+def _read_frontmatter_block(task_dir: Path | str) -> str | None:
+    """Return the raw text inside the `---\\n...\\n---` frontmatter, or None."""
+    spec = Path(task_dir) / "spec.md"
+    if not spec.is_file():
+        return None
+    text = spec.read_text(errors="replace")
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    return text[3:end]
+
+
+def read_metric_directions(task_dir: Path | str) -> dict[str, str]:
+    """Return {metric_name: "lower" | "higher"} from spec.md frontmatter.
+
+    Tolerant parser — same approach as `read_metric_names`. Missing or
+    unrecognised direction defaults to `"lower"` (the common case).
+    """
+    block = _read_frontmatter_block(task_dir)
+    if not block:
+        return {}
+    out: dict[str, str] = {}
+    current_name: str | None = None
+    for line in block.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("- name:"):
+            current_name = stripped[len("- name:"):].strip().strip("'").strip('"')
+            if current_name:
+                out.setdefault(current_name, "lower")  # default
+        elif stripped.startswith("name:") and (
+            line.startswith("    ") or line.startswith("  ")
+        ):
+            current_name = stripped[len("name:"):].strip().strip("'").strip('"')
+            if current_name:
+                out.setdefault(current_name, "lower")
+        elif stripped.startswith("direction:") and current_name:
+            v = stripped[len("direction:"):].strip().strip("'").strip('"').lower()
+            if v in ("lower", "higher"):
+                out[current_name] = v
+    return out
+
+
 def read_metric_names(task_dir: Path | str) -> list[str]:
     """Parse declared metrics from `spec.md` if present.
 

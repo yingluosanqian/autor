@@ -191,6 +191,7 @@ def run(
     forced_add_paper_period: int = FORCED_ADD_PAPER_PERIOD,
     worker_session_min_rounds: int = WORKER_SESSION_MIN_ROUNDS,
     worker_session_max_rounds: int = WORKER_SESSION_MAX_ROUNDS,
+    enable_reviewer_self_critique: bool = True,
 ) -> IterateReport:
     """Run `rounds` total iterate cycles, with `parallel` slots concurrently.
 
@@ -220,6 +221,7 @@ def run(
     reviewer_recheck_tpl = (PROMPT_DIR / "iterate_reviewer_recheck.md").read_text()
 
     metric_names = dashboard.read_metric_names(task_dir)
+    metric_directions = dashboard.read_metric_directions(task_dir)
     report = IterateReport()
 
     common_kwargs = dict(
@@ -229,6 +231,7 @@ def run(
         worker_fix_tpl=worker_fix_tpl,
         reviewer_recheck_tpl=reviewer_recheck_tpl,
         metric_names=metric_names,
+        metric_directions=metric_directions,
         log_dir=log_dir,
         max_retries=max_retries,
         model=model,
@@ -237,6 +240,7 @@ def run(
         forced_add_paper_period=forced_add_paper_period,
         worker_session_min_rounds=worker_session_min_rounds,
         worker_session_max_rounds=worker_session_max_rounds,
+        enable_reviewer_self_critique=enable_reviewer_self_critique,
     )
 
     if parallel == 1:
@@ -323,12 +327,17 @@ def _one_round(
     worker_state: _WorkerSessionState | None = None,
     worker_session_min_rounds: int = WORKER_SESSION_MIN_ROUNDS,
     worker_session_max_rounds: int = WORKER_SESSION_MAX_ROUNDS,
+    metric_directions: dict[str, str] | None = None,
+    enable_reviewer_self_critique: bool = True,
 ) -> RoundReport:
     res = open_reservation(task_dir)
     log.info("iterate round %d: reserved N=%d (%s)", round_index, res.reserved_n, res.reservation_id)
 
     records = scan_nodes(task_dir)
-    summary = format_graph_summary(records, metric_names=metric_names)
+    summary = format_graph_summary(
+        records, metric_names=metric_names,
+        metric_directions=metric_directions or {},
+    )
     guidance_block = guidance_mod.render_for_prompt(task_dir)
     round_mode_block, forced_add_paper = _round_mode_block(
         round_index, period=forced_add_paper_period
@@ -404,6 +413,7 @@ def _one_round(
             model=model,
             worker=worker,        # carry-across-rounds session
             reviewer=None,        # always fresh
+            enable_reviewer_self_critique=enable_reviewer_self_critique,
         )
         worker_state.consume_round()
         # Retire on worker crash so the next round opens a fresh session.

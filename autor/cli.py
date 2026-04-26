@@ -134,6 +134,7 @@ def _cmd_new(args: argparse.Namespace) -> int:
         worker_timeout_sec=args.timeout_sec,
         reviewer_timeout_sec=args.timeout_sec,
         total_budget_sec=args.bootstrap_budget_sec,
+        enable_reviewer_self_critique=not args.no_reviewer_self_critique,
     )
     print(f"[boot ] overall status={br.status}")
     for sp in br.phases:
@@ -231,6 +232,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             forced_add_paper_period=args.forced_add_paper_period,
             worker_session_min_rounds=args.worker_session_min_rounds,
             worker_session_max_rounds=args.worker_session_max_rounds,
+            enable_reviewer_self_critique=not args.no_reviewer_self_critique,
             on_round_done=_on_round,
         )
     finally:
@@ -358,6 +360,14 @@ def _build_parser() -> argparse.ArgumentParser:
              "(sub-phase 4) stops launching new ports when this budget is "
              "exhausted, but always tries at least 1.",
     )
+    new_p.add_argument(
+        "--no-reviewer-self-critique", action="store_true",
+        help="disable the post-PASS self-critique reviewer turn. By default "
+             "every PASS triggers a 'devil's advocate' second turn that may "
+             "flip the verdict to RETRY if the reviewer's first answer missed "
+             "a concrete issue. Disabling cuts ~1 reviewer turn per round but "
+             "loses the safety net against first-answer-bias misses.",
+    )
     new_p.set_defaults(func=_cmd_new)
 
     run_p = sub.add_parser(
@@ -397,6 +407,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--worker-session-max-rounds", type=int, default=5,
         help="Upper bound for the random worker-session lifespan. Pass 1 to "
              "force a fresh worker every round (matches v1 behaviour).",
+    )
+    run_p.add_argument(
+        "--no-reviewer-self-critique", action="store_true",
+        help="disable the post-PASS self-critique reviewer turn (see "
+             "`autor new --help`). On by default; every reviewer PASS "
+             "is challenged with a devil's-advocate prompt that can flip "
+             "the verdict to RETRY.",
     )
     run_p.set_defaults(func=_cmd_run)
 

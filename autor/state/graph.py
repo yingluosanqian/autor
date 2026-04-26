@@ -124,30 +124,107 @@ def split_by_type(records: list[NodeRecord]) -> tuple[list[NodeRecord], list[Nod
 # ----------------------------- summary rendering -------------------------
 
 
+def _is_dominated(
+    a: NodeRecord, b: NodeRecord, metric_directions: dict[str, str]
+) -> bool:
+    """True iff b dominates a — b is at-least-as-good on every metric and
+    strictly better on at least one. Nodes with missing metrics on any
+    declared axis are treated as not-comparable (returns False)."""
+    if not a.metrics or not b.metrics:
+        return False
+    strictly_better_somewhere = False
+    for k, direction in metric_directions.items():
+        va = a.metrics.get(k)
+        vb = b.metrics.get(k)
+        if not isinstance(va, (int, float)) or not isinstance(vb, (int, float)):
+            return False
+        if direction == "lower":
+            if vb > va:
+                return False
+            if vb < va:
+                strictly_better_somewhere = True
+        else:  # "higher"
+            if vb < va:
+                return False
+            if vb > va:
+                strictly_better_somewhere = True
+    return strictly_better_somewhere
+
+
+def pareto_frontier(
+    work: list[NodeRecord],
+    metric_directions: dict[str, str],
+) -> list[NodeRecord]:
+    """Return nodes not dominated by any other node, given metric directions.
+
+    If `metric_directions` is empty or no node has comparable metrics,
+    returns the input list unchanged (no pruning possible)."""
+    if not metric_directions:
+        return list(work)
+    out: list[NodeRecord] = []
+    for r in work:
+        if any(_is_dominated(r, other, metric_directions) for other in work if other is not r):
+            continue
+        out.append(r)
+    return out
+
+
 def format_graph_summary(
     records: list[NodeRecord],
     *,
     metric_names: list[str] | None = None,
+    metric_directions: dict[str, str] | None = None,
+    max_work_nodes_displayed: int = 25,
+    recent_keep: int = 5,
 ) -> str:
     """Render the current research-graph state as markdown for the worker.
 
     Sections:
 
     1. Work-node table — node_id, parents, action, direction, metrics.
+       When the graph has > `max_work_nodes_displayed` work nodes, this
+       table is pruned to (Pareto-frontier ∪ last `recent_keep` by
+       version_index), with a one-line "N hidden" footer summarising
+       the rest by techniques-tag histogram.
     2. Paper-node table — node_id, title, source, key_ideas count.
-    3. Per-node detail blocks (work first, then paper) with rationale,
-       techniques, and a notes excerpt.
+       Always shown in full (papers are cheap context).
+    3. Per-node detail blocks for *displayed* work nodes + all papers.
 
-    `metric_names` is optional — if provided (e.g. read from spec.md),
-    those columns appear in the work-node table even when a particular
-    node is missing a value (rendered as `?`).
+    `metric_names` controls which columns appear; `metric_directions`
+    enables Pareto pruning (without it, only the recent-N pruning
+    applies). When pruning happens, the worker sees the truncation
+    note explicitly so it knows part of the graph is hidden.
     """
     work, papers = split_by_type(records)
+
+    # Decide which work nodes to display in detail.
+    metric_directions = metric_directions or {}
+    if len(work) <= max_work_nodes_displayed:
+        displayed_work = list(work)
+        hidden_work: list[NodeRecord] = []
+    else:
+        recent = sorted(work, key=lambda r: r.version_index)[-recent_keep:]
+        frontier = pareto_frontier(work, metric_directions)
+        # Union by node_id (preserve version_index order)
+        keep_ids = {r.node_id for r in recent} | {r.node_id for r in frontier}
+        displayed_work = [r for r in work if r.node_id in keep_ids]
+        # If still too many (e.g. huge frontier), cap to most-recent of those.
+        if len(displayed_work) > max_work_nodes_displayed:
+            displayed_work = sorted(
+                displayed_work, key=lambda r: r.version_index
+            )[-max_work_nodes_displayed:]
+            keep_ids = {r.node_id for r in displayed_work}
+        hidden_work = [r for r in work if r.node_id not in keep_ids]
+
+    displayed_records = displayed_work + papers
+
     out: list[str] = []
 
     out.append("# Research-graph state")
     out.append("")
-    out.append(f"- work nodes: {len(work)}")
+    out.append(f"- work nodes: {len(work)}"
+               + (f" ({len(displayed_work)} shown, {len(hidden_work)} hidden)"
+                  if hidden_work else ""))
     out.append(f"- paper nodes: {len(papers)}")
     out.append("")
 
@@ -162,7 +239,7 @@ def format_graph_summary(
             all_metric_keys = list(metric_names)
         else:
             seen: dict[str, None] = {}
-            for r in work:
+            for r in displayed_work:
                 if r.metrics:
                     for k in r.metrics.keys():
                         seen.setdefault(k, None)
@@ -170,7 +247,7 @@ def format_graph_summary(
         cols += all_metric_keys
         out.append("| " + " | ".join(cols) + " |")
         out.append("|" + "|".join(["---"] * len(cols)) + "|")
-        for r in work:
+        for r in displayed_work:
             parents = ",".join(_parent_ids(r)) or "-"
             row = [
                 r.node_id,
@@ -182,6 +259,25 @@ def format_graph_summary(
                 v = (r.metrics or {}).get(k, "?")
                 row.append(_fmt_metric(v))
             out.append("| " + " | ".join(row) + " |")
+        if hidden_work:
+            techs_hist: dict[str, int] = {}
+            for r in hidden_work:
+                for t in r.meta.get("techniques", []) or []:
+                    techs_hist[t] = techs_hist.get(t, 0) + 1
+            top_techs = sorted(
+                techs_hist.items(), key=lambda kv: -kv[1]
+            )[:10]
+            tech_summary = ", ".join(f"{t}({n})" for t, n in top_techs)
+            id_range = (
+                f"v{min(r.version_index for r in hidden_work)}.."
+                f"v{max(r.version_index for r in hidden_work)}"
+            )
+            out.append("")
+            out.append(
+                f"_+{len(hidden_work)} hidden work nodes (Pareto-dominated "
+                f"or older than the last {recent_keep})_ — version range "
+                f"{id_range}; top techniques: {tech_summary or '(none)'}"
+            )
     out.append("")
 
     out.append("## Paper nodes")
@@ -202,7 +298,7 @@ def format_graph_summary(
 
     out.append("## Per-node detail")
     out.append("")
-    for r in records:
+    for r in displayed_records:
         out.append(f"### {r.node_id}  ({r.node_type})")
         parents = _parent_ids(r)
         out.append(f"- parents: {', '.join(parents) if parents else '(none)'}")

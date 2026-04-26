@@ -293,6 +293,7 @@ def _run_subphase(
     model: str | None,
     worker_timeout_sec: float,
     reviewer_timeout_sec: float,
+    enable_reviewer_self_critique: bool = True,
 ) -> SubPhaseReport:
     """Drive one worker+reviewer dialog, then audit. Returns SubPhaseReport."""
     log.info("bootstrap sub-phase '%s' starting", name)
@@ -307,6 +308,7 @@ def _run_subphase(
         reviewer_timeout_sec=reviewer_timeout_sec,
         log_path=log_path,
         model=model,
+        enable_reviewer_self_critique=enable_reviewer_self_critique,
     )
     if review.status != "OK":
         return SubPhaseReport(
@@ -394,6 +396,7 @@ def run(
     reviewer_timeout_sec: float = 1800.0,
     total_budget_sec: float = 14400.0,    # 4 hours total bootstrap budget
     sota_min: int = 1,
+    enable_reviewer_self_critique: bool = True,
 ) -> BootstrapReport:
     """Run all four bootstrap sub-phases. Stop on first FAIL.
 
@@ -426,6 +429,7 @@ def run(
             model=model,
             worker_timeout_sec=worker_timeout_sec,
             reviewer_timeout_sec=reviewer_timeout_sec,
+            enable_reviewer_self_critique=enable_reviewer_self_critique,
         )
         report.phases.append(sp)
         if sp.status != "OK":
@@ -447,6 +451,7 @@ def run(
             model=model,
             worker_timeout_sec=worker_timeout_sec,
             reviewer_timeout_sec=reviewer_timeout_sec,
+            enable_reviewer_self_critique=enable_reviewer_self_critique,
         )
         report.phases.append(sp)
         if sp.status != "OK":
@@ -472,6 +477,7 @@ def run(
                 model=model,
                 worker_timeout_sec=worker_timeout_sec,
                 reviewer_timeout_sec=reviewer_timeout_sec,
+            enable_reviewer_self_critique=enable_reviewer_self_critique,
             )
             close_reservation(
                 task_dir, rid,
@@ -538,6 +544,7 @@ def run(
                 model=model,
                 worker_timeout_sec=worker_timeout_sec,
                 reviewer_timeout_sec=reviewer_timeout_sec,
+            enable_reviewer_self_critique=enable_reviewer_self_critique,
             )
             close_reservation(
                 task_dir, rid,

@@ -29,6 +29,13 @@ _VERDICT_RE = re.compile(r"VERDICT:\s*(PASS|RETRY)\b", re.IGNORECASE)
 VERDICT_REVIEWER_PLACEHOLDER = "<<REVIEWER_VERDICT>>"
 WORKER_FINAL_PLACEHOLDER = "<<WORKER_FINAL_MESSAGE>>"
 
+_PROMPT_DIR = Path(__file__).parent.parent / "prompts"
+_SELF_CRITIQUE_TEMPLATE_PATH = _PROMPT_DIR / "reviewer_self_critique.md"
+
+
+def _load_self_critique_prompt() -> str:
+    return _SELF_CRITIQUE_TEMPLATE_PATH.read_text()
+
 
 def parse_verdict(msg: str) -> str | None:
     if not msg:
@@ -89,6 +96,7 @@ def run_review_loop(
     model: str | None = None,
     worker: AgentSession | None = None,
     reviewer: AgentSession | None = None,
+    enable_reviewer_self_critique: bool = True,
 ) -> ReviewLoopResult:
     task_dir = Path(task_dir).resolve()
     task_dir.mkdir(parents=True, exist_ok=True)
@@ -141,6 +149,50 @@ def run_review_loop(
             status = "FAIL_VERDICT_UNPARSED"
             break
         if verdict == "PASS":
+            if enable_reviewer_self_critique:
+                log.info(
+                    "review_loop: initial PASS on attempt %d — running "
+                    "self-critique pass before accepting", attempt,
+                )
+                critique_prompt = _load_self_critique_prompt()
+                c_result = reviewer.send(critique_prompt)
+                transcript.append(
+                    ReviewTurn("reviewer_self_critique", attempt, c_result)
+                )
+                second_verdict = parse_verdict(c_result.final_message)
+                if second_verdict == "RETRY":
+                    log.info(
+                        "review_loop: self-critique flipped PASS → RETRY "
+                        "on attempt %d", attempt,
+                    )
+                    # Treat the critique reply as the reviewer's effective
+                    # verdict for the worker-fix path.
+                    r_result = c_result
+                    if attempt == max_retries:
+                        log.warning(
+                            "review_loop: self-critique RETRY exhausted retries"
+                        )
+                        status = "FAIL_REVIEWER_EXHAUSTED"
+                        break
+                    log.info(
+                        "review_loop: worker turn %d (fix from self-critique)",
+                        attempt + 1,
+                    )
+                    fix_prompt = prompts.worker_fix_template.replace(
+                        VERDICT_REVIEWER_PLACEHOLDER, c_result.final_message
+                    )
+                    w_result = worker.send(fix_prompt)
+                    transcript.append(ReviewTurn("worker", attempt + 1, w_result))
+                    if not w_result.ok:
+                        status = "FAIL_WORKER_CRASH"
+                        break
+                    continue  # next reviewer attempt
+                if second_verdict is None:
+                    log.warning(
+                        "review_loop: self-critique reply had no VERDICT line; "
+                        "treating as PASS-confirmed"
+                    )
+                # second_verdict == "PASS" or unparsed → keep PASS
             log.info("review_loop: PASS on attempt %d", attempt)
             status = "OK"
             break

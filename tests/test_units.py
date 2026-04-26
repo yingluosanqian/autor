@@ -156,6 +156,38 @@ def test_summary_handles_dict_and_str_parents():
         check("legacy str parent rendered", "p0_p0" in s)
 
 
+def test_summary_truncates_when_many_work_nodes():
+    print("\n[format_graph_summary truncation under high node count]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        # Build a graph with 50 work nodes; only last 5 should be in
+        # the displayed table when pruning is active. Pareto frontier
+        # is also retained — we make w0 dominant on both axes so it
+        # always survives.
+        for n in range(50):
+            mae = 0.001 if n == 0 else (0.5 + 0.01 * n)
+            bpe = 0.1 if n == 0 else (0.9 - 0.001 * n)
+            make_work(td, n, f"node{n}",
+                      metrics={"mae": mae, "bpe": bpe})
+        recs = graph.scan_nodes(td)
+        s = graph.format_graph_summary(
+            recs,
+            metric_names=["mae", "bpe"],
+            metric_directions={"mae": "lower", "bpe": "lower"},
+            max_work_nodes_displayed=10,
+            recent_keep=3,
+        )
+        check("summary mentions hidden count",
+              "hidden work nodes" in s, s[:200])
+        check("dominant w0_node0 still in summary",
+              "w0_node0" in s, "w0 should be on Pareto frontier")
+        check("most recent w49 in summary",
+              "w49_node49" in s)
+        # An old non-dominant node (w20) should be hidden
+        check("old non-Pareto node is hidden",
+              "w20_node20" not in s.split("Per-node detail")[1] if "Per-node detail" in s else True)
+
+
 def test_summary_with_explicit_metric_names_pads_missing():
     print("\n[format_graph_summary missing metrics rendered as ?]")
     with tempfile.TemporaryDirectory() as t:
@@ -387,6 +419,7 @@ def main() -> int:
     test_scan_nodes_handles_invalid_json_meta()
     test_scan_nodes_loads_metrics_for_work()
     test_summary_handles_dict_and_str_parents()
+    test_summary_truncates_when_many_work_nodes()
     test_summary_with_explicit_metric_names_pads_missing()
     test_read_metric_names_basic()
     test_read_metric_names_no_frontmatter()
