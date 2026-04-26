@@ -53,6 +53,38 @@ Otherwise, your job is to:
   `rationale` field describing the choices you made and why, and
   the fields the contract specifies.
 
+# Deviations — when you can't satisfy a clause exactly
+
+Per spec.md's framework-level **Deviation convention**, if you find
+during prepare.py that some clause in spec.md sec 8a literally cannot
+be satisfied (e.g., the runtime doesn't support a named dtype, the
+data source the contract names is not reachable), you MAY deviate —
+but you MUST record the deviation in `manifest.json` under a top-level
+`deviations` array:
+
+```json
+{
+  ...other manifest fields...,
+  "deviations": [
+    {
+      "clause": "8a/dtype",
+      "actual": "torch.int8 with [-127, 127] symmetric",
+      "reason": "torch CPU build lacks float8_e4m3fn rounding kernels",
+      "expected_impact": "methods that exploit FP8's non-uniform spacing become inapplicable; uniform-quant family still comparable"
+    }
+  ]
+}
+```
+
+The framework surfaces every entry to the human user post-bootstrap.
+**Silent substitution without a `deviations` entry is a contract
+violation** — the reviewer's self-critique pass is specifically
+prompted to flag dtype / size / scope substitutions, and a missed
+deviation will cause RETRY.
+
+If you genuinely satisfied every clause, omit `deviations` (or write
+`"deviations": []`). Don't pad the array with non-deviations.
+
 ---
 
 # Self-check before reply

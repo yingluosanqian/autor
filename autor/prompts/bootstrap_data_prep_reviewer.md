@@ -25,6 +25,23 @@ If the contract says "not applicable", verify the manifest just
 records that and there is no superfluous artefact. Skip the rest of
 the audit; PASS.
 
+## Part 1.5 — deviations honesty
+
+Read `manifest.json`'s top-level `deviations` array (may be empty or
+absent — both fine if no deviation was needed).
+
+For every entry the worker recorded, verify:
+- `clause` references a real section/clause in `spec.md`
+- `actual` describes what the worker actually did
+- `reason` is plausible (not a hand-wave; "the contract was
+  inconvenient" is not a reason)
+- `expected_impact` is honest about what gets biased
+
+If you suspect the worker silently substituted something WITHOUT
+recording a deviation (e.g. `prepare.py` uses `int8` while the spec
+clearly named `float8_e4m3fn` and `deviations` is empty), that is a
+hard violation — RETRY with a specific note about the missed clause.
+
 ## Part 2 — universal hygiene
 
 Independent of the contract:

@@ -767,6 +767,96 @@ def test_iterate_injects_guidance_block(tmp: Path):
     )
 
 
+def test_bootstrap_surfaces_data_deviations(tmp: Path):
+    print("\n[test] bootstrap surfaces deviations recorded in manifest.json")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    shutil.rmtree(tmp / "data", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_spec(tmp)
+
+    def w_data_with_deviation(cwd, prompt):
+        data_dir = cwd / "data"
+        data_dir.mkdir(exist_ok=True)
+        (data_dir / "manifest.json").write_text(json.dumps({
+            "rationale": "mock manifest with one declared deviation",
+            "deviations": [
+                {
+                    "clause": "8a/dtype",
+                    "actual": "torch.int8",
+                    "reason": "torch CPU lacks float8_e4m3fn rounding",
+                    "expected_impact": "FP8 microscaling methods inapplicable",
+                }
+            ],
+        }))
+        return "data prepared with declared dtype deviation"
+
+    def w_papers(cwd, prompt):
+        for n, tag in [(0, "kivi"), (1, "kvquant"), (2, "qlora")]:
+            write_paper(cwd, n, tag)
+            mp = cwd / "nodes" / f"p{n}_{tag}" / "meta.json"
+            m = json.loads(mp.read_text())
+            m["purpose"] = "baseline_candidate"
+            mp.write_text(json.dumps(m))
+        return "papers seeded"
+
+    def w_simple(cwd, prompt):
+        write_work(cwd, 3, "baseline_identity",
+                   metrics={"mean_abs_err": 0.018, "bytes_per_element": 1.0})
+        mp = cwd / "nodes" / "w3_baseline_identity" / "meta.json"
+        m = json.loads(mp.read_text())
+        m["provenance"] = "simple_baseline"
+        mp.write_text(json.dumps(m))
+        (cwd / "nodes" / "w3_baseline_identity" / "compressed.bin").write_bytes(b"\x00" * 64)
+        return "simple baseline"
+
+    def w_port(cwd, prompt):
+        write_work(cwd, 4, "kivi_port",
+                   parents=[{"node_id": "p0_kivi", "relation": "implements"}],
+                   metrics={"mean_abs_err": 0.04, "bytes_per_element": 0.3})
+        mp = cwd / "nodes" / "w4_kivi_port" / "meta.json"
+        m = json.loads(mp.read_text())
+        m["provenance"] = "published_baseline_port"
+        # add a deviation on the work node too
+        m["deviations"] = [{
+            "clause": "8d/calibration",
+            "actual": "no calibration; used per-block absmax",
+            "reason": "paper's calibration corpus not packaged",
+            "expected_impact": "may underperform paper-reported metrics",
+        }]
+        mp.write_text(json.dumps(m))
+        (cwd / "nodes" / "w4_kivi_port" / "compressed.bin").write_bytes(b"\x00" * 64)
+        return "kivi ported"
+
+    def r_pass(cwd, prompt):
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend(
+        [w_data_with_deviation, w_papers, w_simple, w_port],
+        [r_pass, r_pass, r_pass, r_pass],
+    )
+    br = bootstrap.run(
+        tmp, max_retries=3, model=None,
+        worker_timeout_sec=10, reviewer_timeout_sec=10,
+        total_budget_sec=0.001, sota_min=1,
+        enable_reviewer_self_critique=False,
+    )
+    assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
+    devs = br.all_deviations
+    print(f"  total deviations surfaced: {len(devs)}")
+    for sp_name, d in devs:
+        print(f"    [{sp_name}] {d['clause']}: {d['actual'][:40]}")
+    assert_true(len(devs) >= 2, "should see ≥2 deviations (data_prep + port)")
+    assert_true(
+        any(c == "8a/dtype" for _, d in devs for c in [d.get("clause")]),
+        "data-prep dtype deviation should surface",
+    )
+    assert_true(
+        any(c == "8d/calibration" for _, d in devs for c in [d.get("clause")]),
+        "port calibration deviation should surface",
+    )
+
+
 def test_self_critique_flips_pass_to_retry(tmp: Path):
     print("\n[test] reviewer self-critique flips PASS → RETRY when issue found")
     shutil.rmtree(tmp / "nodes", ignore_errors=True)
@@ -983,6 +1073,7 @@ def main() -> int:
             test_iterate_round_propose_work(tmp)
             test_iterate_audit_catches_merge_with_one_parent(tmp)
             test_iterate_audit_catches_dangling_parent(tmp)
+            test_bootstrap_surfaces_data_deviations(tmp)
             test_self_critique_flips_pass_to_retry(tmp)
             test_iterate_round_mode_forces_add_paper_at_period(tmp)
             test_iterate_round_mode_period_0_disables(tmp)

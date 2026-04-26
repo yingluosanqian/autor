@@ -71,6 +71,11 @@ class SubPhaseReport:
     review: ReviewLoopResult | None = None
     audit_errors: list[str] = field(default_factory=list)
     nodes_committed: list[str] = field(default_factory=list)
+    deviations: list[dict] = field(default_factory=list)
+    """Recorded `deviations` entries from any artefacts produced this
+    sub-phase (manifest.json for data_prep; meta.json for work nodes).
+    Surfaced to the user but not gating — the audit treats them as
+    accepted by the reviewer."""
 
 
 @dataclass
@@ -108,6 +113,15 @@ class BootstrapReport:
         return [
             n for p in self.phases for n in p.nodes_committed if n.startswith("w")
         ]
+
+    @property
+    def all_deviations(self) -> list[tuple[str, dict]]:
+        """Flat list of (sub_phase_name, deviation_dict) across all phases."""
+        out: list[tuple[str, dict]] = []
+        for p in self.phases:
+            for d in p.deviations:
+                out.append((p.name, d))
+        return out
 
 
 # ---------------------------- audits ----------------------------------
@@ -264,6 +278,33 @@ def audit(task_dir: Path | str) -> tuple[list[str], list[str]]:
 
 def _spec_text(task_dir: Path) -> str:
     return (task_dir / "spec.md").read_text()
+
+
+def _read_data_deviations(task_dir: Path) -> list[dict]:
+    """Read deviations from data/manifest.json. Returns [] if file missing,
+    JSON-broken, or no deviations field."""
+    mf = task_dir / "data" / "manifest.json"
+    if not mf.is_file():
+        return []
+    try:
+        m = json.loads(mf.read_text())
+    except json.JSONDecodeError:
+        return []
+    devs = m.get("deviations") or []
+    return devs if isinstance(devs, list) else []
+
+
+def _read_work_node_deviations(task_dir: Path, node_id: str) -> list[dict]:
+    """Read deviations from a work node's meta.json."""
+    mf = task_dir / "nodes" / node_id / "meta.json"
+    if not mf.is_file():
+        return []
+    try:
+        m = json.loads(mf.read_text())
+    except json.JSONDecodeError:
+        return []
+    devs = m.get("deviations") or []
+    return devs if isinstance(devs, list) else []
 
 
 def _build_prompts(prefix: str, **substitutions) -> ReviewPrompts:
@@ -431,6 +472,8 @@ def run(
             reviewer_timeout_sec=reviewer_timeout_sec,
             enable_reviewer_self_critique=enable_reviewer_self_critique,
         )
+        if sp.status == "OK":
+            sp.deviations = _read_data_deviations(task_dir)
         report.phases.append(sp)
         if sp.status != "OK":
             report.status = "FAIL_DATA_PREP"
@@ -486,6 +529,9 @@ def run(
         except Exception:
             close_reservation(task_dir, rid, status=CLOSE_AUDIT_FAILED, reason="exception")
             raise
+        if sp.status == "OK":
+            for committed in sp.nodes_committed:
+                sp.deviations.extend(_read_work_node_deviations(task_dir, committed))
         report.phases.append(sp)
         if sp.status != "OK":
             report.status = "FAIL_SIMPLE_BASELINE"
@@ -554,6 +600,9 @@ def run(
             close_reservation(task_dir, rid, status=CLOSE_AUDIT_FAILED, reason="exception")
             log.exception("bootstrap SOTA port crashed")
             sp = SubPhaseReport(name=f"baseline_port_{sota_attempts + 1}", status="FAIL_REVIEW")
+        if sp.status == "OK":
+            for committed in sp.nodes_committed:
+                sp.deviations.extend(_read_work_node_deviations(task_dir, committed))
         report.phases.append(sp)
         sota_attempts += 1
         # Regenerate dashboard each round so the next worker sees prior ports.

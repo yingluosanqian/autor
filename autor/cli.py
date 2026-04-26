@@ -150,9 +150,25 @@ def _cmd_new(args: argparse.Namespace) -> int:
         if sp.audit_errors:
             for e in sp.audit_errors:
                 print(f"[boot ]     audit: {e}")
+    # Deviations: surface explicitly so the user can review and accept/reject.
+    devs = br.all_deviations
+    if devs:
+        print()
+        print(f"[boot ] ⚠  {len(devs)} declared deviation(s) from spec.md contracts:")
+        for sp_name, d in devs:
+            print(f"[boot ]   - sub-phase {sp_name}, clause {d.get('clause', '?')!r}")
+            print(f"[boot ]     actual:          {d.get('actual', '?')}")
+            print(f"[boot ]     reason:          {d.get('reason', '?')}")
+            print(f"[boot ]     expected_impact: {d.get('expected_impact', '?')}")
+        print(
+            "[boot ]   These are recorded by the worker and accepted by the reviewer.\n"
+            "[boot ]   Inspect carefully before running iterate; if any deviation is\n"
+            "[boot ]   unacceptable, abort and re-run `autor new` with a stricter spec."
+        )
     if not br.ok:
         return 3
 
+    print()
     print("[boot ] OK — graph seeded:")
     print(f"  papers: {br.seeded_papers}")
     print(f"  work  : {br.seeded_work}")

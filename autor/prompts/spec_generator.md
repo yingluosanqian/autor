@@ -147,6 +147,47 @@ user's research question. If a contract genuinely does not apply to
 this task, write a single line `not applicable for this task` under
 that contract's heading and explain in one sentence why.
 
+### Deviation convention (read before writing the contracts)
+
+Real-world AI workers sometimes hit constraints they cannot strictly
+satisfy — a runtime doesn't support the named dtype, a model isn't
+reachable from the sandbox, a paper's calibration data isn't public.
+The framework allows the worker to **deviate** from a contract clause
+*as long as the deviation is recorded explicitly* in the artefact's
+JSON metadata under a `deviations` array.
+
+Each deviation entry has shape:
+
+```json
+{
+  "clause": "<spec section reference, e.g. '8a/dtype'>",
+  "actual": "<what the worker actually did>",
+  "reason": "<one or two sentences explaining why strict compliance was infeasible>",
+  "expected_impact": "<one or two sentences on how this deviation may bias evaluation>"
+}
+```
+
+Where `deviations` lives:
+
+- **Sub-phase 1 (data prep)** → `data/manifest.json` top-level
+  `deviations: [...]`
+- **Work nodes** → `meta.json` top-level `deviations: [...]`
+- **Paper nodes** → not applicable (papers can't deviate; if a paper
+  doesn't fit the pool, the worker just doesn't include it)
+
+The framework SURFACES every recorded deviation prominently
+(controlling-process console + dashboard), so the human user can
+review and accept/reject each one. **A silent deviation that bypasses
+this convention is a contract violation** the reviewer should reject.
+
+When you write the contracts below, you do NOT need to repeat this
+convention per contract — workers know about it from this section.
+But for any clause where you anticipate the worker might struggle,
+mention what the recommended deviation looks like (e.g. "if
+`torch.float8_e4m3fn` is not available, the recommended deviation is
+to record `clause: '8a/dtype'` with `actual: <whatever was used>`
+rather than substitute silently").
+
 ### 8a. Data-preparation contract (数据准备契约)
 
 What deterministic input artefact does every implementation evaluate
