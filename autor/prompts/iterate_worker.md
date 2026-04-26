@@ -161,9 +161,48 @@ parents may be `[]`, but that is unusual after the bootstrap phase.
   "direction": "<one short phrase: what is being attempted>",
   "rationale": "<2-3 sentences: why this is the right next step>",
   "techniques": ["<tag>"],
+  "hypothesis": "<single concrete claim this node tests — see below>",
+  "prediction": "<what metric values you'd see if hypothesis is true>",
+  "outcome": "<after running: supported / partial / refuted, with one-line reasoning>",
   "created_at": "<ISO8601 UTC>"
 }
 ```
+
+### Why `hypothesis` / `prediction` / `outcome` matter
+
+The framework strongly prefers — but does not strictly enforce —
+that every work node articulates a **falsifiable claim** before
+running and an **honest outcome assessment** after.
+
+Concretely:
+
+- **`hypothesis`**: one specific, testable claim. Bad:
+  *"this node improves Pareto"*. Good:
+  *"per-channel asymmetric quantization can hold mae within 1.2× of
+  `w12_cachegen_groupwise_port` while cutting bpe by ≥ 8% in the
+  blockwise-quant family"*. The hypothesis must name (a) the concrete
+  mechanism, (b) the comparison anchor, (c) a numeric target.
+- **`prediction`**: what you'd see in `report_metrics.json` if the
+  hypothesis is right. Best with hard numbers:
+  *"mae ≤ 0.10, bpe ≤ 0.45, max ≤ 0.6"*.
+- **`outcome`** (filled AFTER running): one of `supported` /
+  `partial` / `refuted`, plus one line of reasoning that references
+  measured metrics:
+  *"partial — bpe 0.39 ✓ but mae 0.16 was 1.7× w12 instead of
+  predicted ≤ 1.2×"*.
+
+This turns each round from "try a thing, see what comes out" into
+"test a specific claim". Refuted predictions are **as informative as
+supported ones** — a refutation tells the next worker a specific
+mechanism does not work in this regime, which is a real research
+output. Do not be afraid of writing `outcome: refuted` honestly; the
+framework collects refuted nodes as valuable signal.
+
+If you genuinely cannot articulate a hypothesis (e.g., "I am exploring
+whether low-rank residuals are even computable on this data"), it is
+acceptable to write `"hypothesis": "exploratory — no specific claim"`
+and `"prediction": null`. But an exploratory node should be the
+exception, not the default.
 
 ## Action 3 — `merge_works`
 
@@ -193,9 +232,19 @@ nodes as `cites`.
   "direction": "...",
   "rationale": "<why these two merge cleanly; what failure mode of each is fixed by the other>",
   "techniques": ["<tag>"],
+  "hypothesis": "<concrete claim — see propose_work section above for guidance>",
+  "prediction": "<what metric values you'd see if hypothesis is true>",
+  "outcome": "<supported / partial / refuted with one-line reasoning>",
   "created_at": "<ISO8601 UTC>"
 }
 ```
+
+For `merge_works`, the `hypothesis` should specifically name **which
+failure mode of each parent the merge is fixing**. Example:
+*"combining `w8_int6_huffman`'s entropy coding with `w11_nf4_outliers`'s
+sparse outlier patch fixes w8's `max_abs_err` ceiling without giving
+up its bpe advantage"*. This is much more useful than "merging two
+ideas".
 
 ---
 
@@ -286,6 +335,14 @@ a future work node should attack next.
     frontmatter (no extras, no missing);
   - every metric value is a number (`int` or `float`, not a string);
   - `report.md`'s `## Results` numbers match `report_metrics.json`.
+  - `meta.json` has `hypothesis`, `prediction`, `outcome` populated:
+    - `hypothesis` names a specific mechanism + comparison anchor + numeric target
+    - `prediction` is concrete (specific metric values, ranges, or "≤"/"≥"
+      bounds), not vague
+    - `outcome` is one of `supported` / `partial` / `refuted` with a
+      one-line reason that **references the actually-measured metrics**.
+      A refuted outcome is fine and informative — do not retroactively
+      relax the prediction to fit the result.
 - For paper nodes: the source URL is real and the `abstract.md` is
   from that source. If your fetch tools cannot retrieve a paper, do
   NOT fabricate: pick a different paper or bail and let the reviewer

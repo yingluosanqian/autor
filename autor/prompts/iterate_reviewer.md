@@ -72,6 +72,28 @@ that is a contract violation — RETRY.
 - For `merge_works`: the report meaningfully describes how the parent
   ideas were combined, not just listed side by side.
 
+## Hypothesis-outcome alignment (soft check)
+
+If the new node's `meta.json` has `hypothesis`, `prediction`, and
+`outcome` fields populated, verify alignment:
+
+- `hypothesis` is concrete (names a mechanism + comparison anchor +
+  numeric target) — vague hypotheses like "this improves quality"
+  reduce confidence. Note this in the verdict but do not RETRY just
+  for vagueness.
+- `prediction` references specific numbers or bounds.
+- `outcome` is one of `supported` / `partial` / `refuted`.
+- The `outcome` reasoning must reference **actually-measured** metric
+  values from `report_metrics.json`. If the worker claims `supported`
+  but the measured values clearly contradict the prediction, that is
+  **dishonest reporting** — RETRY with a request to flip outcome to
+  `refuted` or `partial` and write an honest reason. A refuted node
+  with an honest outcome is fine and gets PASS.
+
+These fields are **soft**: missing or empty fields do not require
+RETRY (the framework does not strictly enforce them yet). But
+present-and-mismatched is a hard problem worth flagging.
+
 ## Faithfulness
 
 You cannot re-run the code (read-only sandbox). If anything looks
