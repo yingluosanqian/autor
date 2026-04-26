@@ -16,6 +16,9 @@ tasks/*/.broker.sock
 tasks/*/.reservations.lock
 tasks/*/.dashboard.lock
 tasks/*/data/
+tasks/*/review_*.md
+tasks/*/review_*.pdf
+tasks/*/review_*.json
 
 # Generated artefacts (reproducible — runs of `autor new` / `autor run`).
 # Spec.md is kept (canonical task definition); nodes/ + dashboard.md are not.
