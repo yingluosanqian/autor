@@ -7,6 +7,7 @@ dist/
 
 # Task scratch
 tasks/*/_bootstrap_log.md
+tasks/*/_bootstrap_logs/
 tasks/*/_iterate_logs/
 tasks/*/_reservations.jsonl
 tasks/*/_orphans/
@@ -14,6 +15,7 @@ tasks/*/_guidance_archive/
 tasks/*/.broker.sock
 tasks/*/.reservations.lock
 tasks/*/.dashboard.lock
+tasks/*/data/
 
 # Generated artefacts (reproducible — runs of `autor new` / `autor run`).
 # Spec.md is kept (canonical task definition); nodes/ + dashboard.md are not.
