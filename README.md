@@ -200,6 +200,34 @@ Options:
 - `--model <name>` — agent model override.
 - `--timeout-sec <s>` — per-session timeout (default 3600).
 
+### `autor review <task_name> [--top N] [--json] [--stdout]`
+
+After a long run, the graph is too big to read end-to-end. `autor review`
+analyses it and writes `tasks/<name>/review_<ts>.md` with a curated pick
+list across five orthogonal categories:
+
+- 🏆 **pareto** — non-dominated points on the declared metric axes
+- 🎯 **near_baseline** — closest non-baseline approach to the
+  published-baseline envelope (proximity to external SOTA)
+- 💡 **novelty** — first nodes introducing a technique combination
+- 🔍 **outlier** — z-score blow-ups within their technique cluster
+  (over- or under-performance worth explaining)
+- 🌐 **lineage_hub** — ancestors with many descendants
+
+Pure structural analysis — no LLM calls, instantaneous on any graph
+size. Each node gets a one-line `why look at this` rationale drawn
+from its own `meta.json` + the metric data. Categories are chosen so
+that the same node never appears in two; priority order is the list
+above.
+
+```bash
+# default — top 5 picks per category
+autor review my_task
+
+# also dump structured json + print to stdout
+autor review my_task --top 8 --json --stdout
+```
+
 ### `autor hint <task_name> ["<text>"] [--action set|show|clear] [--for N]`
 
 Inject a TTL'd human-readable hint into the task. `set` (default) writes

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from autor.infra.backend import ALL_BACKENDS, BACKEND_CLAUDE
 from autor.phases import bootstrap, iterate, spec
-from autor.state import dashboard
+from autor.state import dashboard, review as review_mod
 from autor.state import guidance as guidance_mod
 from autor.state.reservation import count_close_events
 
@@ -326,6 +326,65 @@ def _cmd_hint(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review(args: argparse.Namespace) -> int:
+    task_root = Path(args.task_root).resolve()
+    task_dir = _abs_task_dir(task_root, args.task_name)
+    if not task_dir.is_dir():
+        print(f"ERROR: task dir {task_dir} does not exist.")
+        return 1
+
+    report = review_mod.compute_review(task_dir, top_per_category=args.top)
+    md = review_mod.render_review_md(report)
+
+    ts = datetime.now().strftime("%Y%m%dT%H%M%S")
+    if args.out:
+        out_path = Path(args.out).resolve()
+    else:
+        out_path = task_dir / f"review_{ts}.md"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(md)
+
+    total_picks = sum(len(v) for v in report.picks_by_category.values())
+    print(f"task:    {report.task_name}")
+    print(f"graph:   {report.total_papers} papers, {report.total_works} works")
+    print(f"closes:  {report.committed} committed / {report.audit_failed} audit_failed / "
+          f"{report.crashed} crashed / {report.bailed} bailed")
+    print(f"picks:   {total_picks} total")
+    for cat in review_mod._CATEGORY_PRIORITY:
+        n = len(report.picks_by_category.get(cat, []))
+        if n > 0:
+            print(f"           - {cat}: {n}")
+    print(f"wrote:   {out_path}")
+
+    if args.json:
+        json_path = out_path.with_suffix(".json")
+        # Lightweight serialisation
+        from dataclasses import asdict
+        json_path.write_text(json.dumps({
+            "task_name": report.task_name,
+            "generated_at": report.generated_at,
+            "total_papers": report.total_papers,
+            "total_works": report.total_works,
+            "committed": report.committed,
+            "audit_failed": report.audit_failed,
+            "crashed": report.crashed,
+            "bailed": report.bailed,
+            "metric_names": report.metric_names,
+            "metric_directions": report.metric_directions,
+            "picks_by_category": {
+                cat: [asdict(p) for p in picks]
+                for cat, picks in report.picks_by_category.items()
+            },
+        }, indent=2, ensure_ascii=False))
+        print(f"wrote:   {json_path}")
+
+    if args.stdout:
+        print()
+        print(md)
+
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="autor",
@@ -454,6 +513,30 @@ def _build_parser() -> argparse.ArgumentParser:
              "reservation opens the guidance auto-archives.",
     )
     hint_p.set_defaults(func=_cmd_hint)
+
+    review_p = sub.add_parser(
+        "review",
+        help="curate top picks from the graph for human reading",
+    )
+    review_p.add_argument("task_name", help="directory name under --task-root")
+    review_p.add_argument(
+        "--top", type=int, default=5,
+        help="max picks per category (default: 5). Categories: pareto, "
+             "near_baseline, novelty, outlier, lineage_hub.",
+    )
+    review_p.add_argument(
+        "--out", default=None,
+        help="output file path (default: tasks/<name>/review_<ts>.md)",
+    )
+    review_p.add_argument(
+        "--json", action="store_true",
+        help="also emit a sibling .json with the structured ReviewReport",
+    )
+    review_p.add_argument(
+        "--stdout", action="store_true",
+        help="print the markdown to stdout in addition to writing to file",
+    )
+    review_p.set_defaults(func=_cmd_review)
 
     return p
 
