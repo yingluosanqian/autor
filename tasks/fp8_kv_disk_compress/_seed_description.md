@@ -92,12 +92,53 @@ bootstrap 在 budget（默认 4 小时）内尽可能多地实现 SOTA baseline�
 
 **Out of scope**：
 - 修改上游模型训练或量化配方
-- GPU 解压 latency（v1 用 CPU 跑）
 - 跨张量共享存储
 
 ## 实现约束
 
-- CPU only，Python ≥ 3.9，允许 `numpy` / `torch` CPU / `transformers`
-  （bootstrap 需要它做 KV dump）/ stdlib
+- 评估**程序**在 CPU 上跑（仿真），Python ≥ 3.9，允许 `numpy` /
+  `torch` CPU / `transformers`（bootstrap 需要它做 KV dump）/ stdlib
 - 每个 work node `code/run.py` 必须确定性，必须真实执行
 - `decompress` 不接受外部参数（除 `blob`）
+
+## **算法的 GPU 友好性约束**（关键）
+
+**实际 deployment 是在 GPU 上做 KV cache 压缩/解压**，所以本研究的方法
+必须能**在 GPU 上高效实现**。但本任务为了简单只在 CPU 上做仿真评估
+——评估端在 CPU 跑得通，并不等于这个算法能用。
+
+**算法被淘汰的判据**（worker / reviewer 自己主观评估，无需精确测量）：
+
+会被淘汰（**不能选**）的类型：
+- **强串行的熵编码**：算术编码 / range coder / LZMA / ZSTD / LZ77 /
+  Huffman 长依赖流、自适应字典——这些底层是状态机，GPU warp 内
+  无法并行，单线程性能在 GPU 上反而比 CPU 还慢
+- **变长比特位流**串行扫描（解码每个 symbol 都依赖前一个的位偏移）
+- **不规则内存访问**严重的算法（哈希表查询、链表追踪、动态分配）
+- **强分支 / 数据依赖控制流**到处都是
+- **大状态机**（如 FSE、ANS 单符号串行版）
+
+可接受的类型（**这是本任务该探索的方向**）：
+- **块独立**的方案：每个 block / row / chunk 独立压缩，GPU 一个 thread block
+  处理一个数据块
+- **定点 / 固定 bitwidth** 量化：标量量化、向量量化、低秩 / SVD、PQ、RVQ
+  ——核心是定长矩阵运算，天然 GPU 友好
+- **bit-packed 定长编码**（如 4-bit、5-bit 包到 uint8 / uint32），每元素
+  位置可以并行算出来
+- **每张量 / 每通道 / 每行**的 scale 和 codebook 查表（broadcast 友好）
+- **块级、并行的熵或残差** scheme（如 multi-symbol rANS with block independence、
+  bit-plane 的并行打包）
+- **稀疏 outlier patch**（只要稀疏路径本身是定长 record，例如固定 K 个
+  `(idx, value)` pair）
+
+**评估方法**：worker 在 `meta.json` 里增加一个字段：
+
+```json
+"gpu_efficiency_note": "<一句话主观评价：为什么这个 codec 能在 GPU 上跑得动，或为什么它的关键步骤是 GPU 友好的>"
+```
+
+reviewer 检查这一字段是否合理；如果出现明显 GPU 不友好的核心机制
+（典型：codec 内部用了 LZMA / 算术编码 / 复杂 entropy coder 作为
+"压缩比关键贡献"），即使 CPU 上数字漂亮也 RETRY。
+
+把"是否可以 deploy"作为研究判据的核心。**"在 CPU 上跑得快"不是研究目标。**
