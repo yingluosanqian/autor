@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import multiprocessing as mp
 import os
 import random
@@ -64,7 +65,7 @@ log = logging.getLogger(__name__)
 
 PROMPT_DIR = Path(__file__).parent.parent / "prompts"
 
-GRAPH_SUMMARY_PLACEHOLDER = "<<GRAPH_SUMMARY>>"
+GRAPH_INDEX_PLACEHOLDER = "<<GRAPH_INDEX>>"
 ASSIGNED_N_PLACEHOLDER = "<<ASSIGNED_N>>"
 SPEC_MD_PLACEHOLDER = "<<SPEC_MD>>"
 HUMAN_GUIDANCE_PLACEHOLDER = "<<HUMAN_GUIDANCE>>"
@@ -350,7 +351,7 @@ def _one_round(
     worker_initial = (
         worker_initial_tpl
         .replace(SPEC_MD_PLACEHOLDER, spec_text)
-        .replace(GRAPH_SUMMARY_PLACEHOLDER, summary)
+        .replace(GRAPH_INDEX_PLACEHOLDER, summary)
         .replace(HUMAN_GUIDANCE_PLACEHOLDER, guidance_block)
         .replace(ROUND_MODE_PLACEHOLDER, round_mode_block)
         .replace(ASSIGNED_N_PLACEHOLDER, str(res.reserved_n))
@@ -358,7 +359,7 @@ def _one_round(
     reviewer_initial = (
         reviewer_initial_tpl
         .replace(SPEC_MD_PLACEHOLDER, spec_text)
-        .replace(GRAPH_SUMMARY_PLACEHOLDER, summary)
+        .replace(GRAPH_INDEX_PLACEHOLDER, summary)
         .replace(HUMAN_GUIDANCE_PLACEHOLDER, guidance_block)
         .replace(ROUND_MODE_PLACEHOLDER, round_mode_block)
         .replace(ASSIGNED_N_PLACEHOLDER, str(res.reserved_n))
@@ -502,6 +503,71 @@ def _one_round(
             f"a {_type_for(new_node)} node {new_node!r}"
         )
     if audit_errors:
+        # CRITICAL cleanup on audit failure — keeps the on-disk graph state
+        # consistent so future rounds do not see partial / mutated nodes.
+        # Without this, audit_failed nodes pollute the INDEX seen by later
+        # workers, who "helpfully" try to fix missing files, cascading into
+        # more audit failures.
+        #
+        # 1) Nuke the failing new-node directory entirely.
+        # 2) Best-effort revert of modifications to existing nodes:
+        #    - additions (the dominant case where a worker patched a parent
+        #      node's missing report.md / notes.zh.md / etc.) → delete the
+        #      added files so the parent node returns to its pre-round shape.
+        #    - true changes / deletions are harder to restore (we only kept
+        #      mtime+size snapshots, not content) — flag those in the log.
+        # The reservation N stays retired regardless.
+        nd = task_dir / "nodes" / new_node
+        if nd.is_dir():
+            try:
+                shutil.rmtree(nd)
+                log.info(
+                    "iterate audit failed for %s — removed node directory "
+                    "to keep graph state clean", new_node,
+                )
+            except OSError as e:
+                log.warning("failed to clean up audit-failed node dir %s: %s", nd, e)
+        for node_id, before in pre_snapshots.items():
+            existing_dir = task_dir / "nodes" / node_id
+            if not existing_dir.is_dir():
+                log.warning(
+                    "iterate audit: existing node %s was deleted by worker "
+                    "and cannot be restored from snapshot", node_id,
+                )
+                continue
+            after = _snapshot_node_dir(existing_dir)
+            added_paths = sorted(set(after) - set(before))
+            for rel in added_paths:
+                try:
+                    (existing_dir / rel).unlink()
+                except OSError as e:
+                    log.warning("could not revert added file %s/%s: %s", node_id, rel, e)
+            if added_paths:
+                log.info(
+                    "iterate audit: reverted %d added file(s) on existing "
+                    "node %s (worker tried to patch it)",
+                    len(added_paths), node_id,
+                )
+            # Cleanup empty dirs left behind by the unlink loop (e.g. if a
+            # whole new sub-directory was added under code/).
+            for sub in sorted(
+                (p for p in existing_dir.rglob("*") if p.is_dir()),
+                key=lambda p: -len(str(p)),
+            ):
+                try:
+                    sub.rmdir()
+                except OSError:
+                    pass  # not empty — leave alone
+            changed_paths = sorted(
+                f for f in set(before) & set(after) if before[f] != after[f]
+            )
+            removed_paths = sorted(set(before) - set(after))
+            if changed_paths or removed_paths:
+                log.warning(
+                    "iterate audit: existing node %s has unrestored mutations "
+                    "(changed=%s removed=%s); manual inspection may be needed",
+                    node_id, changed_paths, removed_paths,
+                )
         close_reservation(
             task_dir,
             res.reservation_id,
@@ -668,7 +734,10 @@ def _audit_new_node(
         if action != "add_paper":
             errors.append(f"paper node action must be 'add_paper', got {action!r}")
     else:  # work
-        for f in ("report.md", "report_metrics.json"):
+        for f in (
+            "report.md", "report.zh.md", "report_metrics.json",
+            "notes.md", "notes.zh.md",
+        ):
             if not (nd / f).is_file():
                 errors.append(f"missing {f}")
         if not (nd / "code").is_dir():

@@ -124,16 +124,13 @@ def _cmd_new(args: argparse.Namespace) -> int:
         print("[boot ] bootstrap already complete — skipping")
         return 0
 
-    print(
-        f"[boot ] running multi-phase bootstrap (budget {args.bootstrap_budget_sec/3600:.1f}h)…"
-    )
+    print("[boot ] running multi-phase bootstrap…")
     br = bootstrap.run(
         task_dir,
         max_retries=args.bootstrap_max_retries,
         model=args.model,
         worker_timeout_sec=args.timeout_sec,
         reviewer_timeout_sec=args.timeout_sec,
-        total_budget_sec=args.bootstrap_budget_sec,
         enable_reviewer_self_critique=not args.no_reviewer_self_critique,
     )
     print(f"[boot ] overall status={br.status}")
@@ -426,14 +423,6 @@ def _build_parser() -> argparse.ArgumentParser:
     new_p.add_argument(
         "--bootstrap-max-retries", type=int, default=10,
         help="max worker↔reviewer retries per bootstrap sub-phase (default: 10)",
-    )
-    new_p.add_argument(
-        "--bootstrap-budget-sec", type=float, default=14400.0,
-        help="total wall-clock budget for the multi-phase bootstrap, in "
-             "seconds (default: 14400 = 4h). Sub-phases 1-3 (data prep, "
-             "papers, simple baseline) always run; the SOTA-port loop "
-             "(sub-phase 4) stops launching new ports when this budget is "
-             "exhausted, but always tries at least 1.",
     )
     new_p.add_argument(
         "--no-reviewer-self-critique", action="store_true",

@@ -174,58 +174,58 @@ def format_graph_summary(
     *,
     metric_names: list[str] | None = None,
     metric_directions: dict[str, str] | None = None,
-    max_work_nodes_displayed: int = 25,
-    recent_keep: int = 5,
+    nodes_dir_relpath: str = "nodes",
+    pareto_marker: str = "★",
+    # Legacy kwargs accepted but ignored (kept for caller backwards-compat
+    # while the prompt switches to the index-only pattern).
+    max_work_nodes_displayed: int | None = None,
+    recent_keep: int | None = None,
 ) -> str:
-    """Render the current research-graph state as markdown for the worker.
+    """Render the current research-graph as a compact INDEX.
 
-    Sections:
+    Philosophy: every node in the graph appears as **one row** here.
+    Full content (report.md, abstract.md, code, notes) lives on disk
+    under `nodes/<id>/`; the worker / reviewer is expected to use its
+    `Read` tool to fetch any file it actually wants to inspect. This
+    keeps the prompt token cost flat with respect to graph size — a
+    200-node graph still produces a ~6 KB index.
 
-    1. Work-node table — node_id, parents, action, direction, metrics.
-       When the graph has > `max_work_nodes_displayed` work nodes, this
-       table is pruned to (Pareto-frontier ∪ last `recent_keep` by
-       version_index), with a one-line "N hidden" footer summarising
-       the rest by techniques-tag histogram.
-    2. Paper-node table — node_id, title, source, key_ideas count.
-       Always shown in full (papers are cheap context).
-    3. Per-node detail blocks for *displayed* work nodes + all papers.
+    Output layout:
 
-    `metric_names` controls which columns appear; `metric_directions`
-    enables Pareto pruning (without it, only the recent-N pruning
-    applies). When pruning happens, the worker sees the truncation
-    note explicitly so it knows part of the graph is hidden.
+      ## Work nodes
+      table: node_id | action | outcome | techniques | parents | <metrics…> | path
+      (Pareto-frontier rows are marked with `pareto_marker` in node_id col)
+
+      ## Paper nodes
+      table: node_id | title | source | path
+
+      ## How to read
+      (per-type file inventory the worker can `Read`)
     """
     work, papers = split_by_type(records)
-
-    # Decide which work nodes to display in detail.
     metric_directions = metric_directions or {}
-    if len(work) <= max_work_nodes_displayed:
-        displayed_work = list(work)
-        hidden_work: list[NodeRecord] = []
-    else:
-        recent = sorted(work, key=lambda r: r.version_index)[-recent_keep:]
-        frontier = pareto_frontier(work, metric_directions)
-        # Union by node_id (preserve version_index order)
-        keep_ids = {r.node_id for r in recent} | {r.node_id for r in frontier}
-        displayed_work = [r for r in work if r.node_id in keep_ids]
-        # If still too many (e.g. huge frontier), cap to most-recent of those.
-        if len(displayed_work) > max_work_nodes_displayed:
-            displayed_work = sorted(
-                displayed_work, key=lambda r: r.version_index
-            )[-max_work_nodes_displayed:]
-            keep_ids = {r.node_id for r in displayed_work}
-        hidden_work = [r for r in work if r.node_id not in keep_ids]
-
-    displayed_records = displayed_work + papers
+    metric_keys: list[str] = list(metric_names) if metric_names else []
+    frontier_ids = {
+        r.node_id for r in pareto_frontier(work, metric_directions)
+    } if metric_directions else set()
 
     out: list[str] = []
-
-    out.append("# Research-graph state")
+    out.append("# Research-graph index")
     out.append("")
-    out.append(f"- work nodes: {len(work)}"
-               + (f" ({len(displayed_work)} shown, {len(hidden_work)} hidden)"
-                  if hidden_work else ""))
-    out.append(f"- paper nodes: {len(papers)}")
+    out.append(
+        f"Total: {len(work)} work nodes + {len(papers)} paper nodes. "
+        f"All nodes live under `{nodes_dir_relpath}/<node_id>/`."
+    )
+    out.append(
+        "Every node is listed once below. **Use your `Read` tool to "
+        "open any node file you want to inspect** — full reports, "
+        "abstracts, code, and design notes are NOT inlined here."
+    )
+    if frontier_ids:
+        out.append(
+            f"Rows marked **{pareto_marker}** are on the current "
+            f"Pareto frontier (non-dominated on declared metrics)."
+        )
     out.append("")
 
     out.append("## Work nodes")
@@ -233,51 +233,33 @@ def format_graph_summary(
     if not work:
         out.append("_(none yet)_")
     else:
-        cols = ["node_id", "parents", "action", "direction"]
-        all_metric_keys: list[str] = []
-        if metric_names:
-            all_metric_keys = list(metric_names)
-        else:
-            seen: dict[str, None] = {}
-            for r in displayed_work:
-                if r.metrics:
-                    for k in r.metrics.keys():
-                        seen.setdefault(k, None)
-            all_metric_keys = list(seen.keys())
-        cols += all_metric_keys
+        cols = ["node_id", "action", "outcome", "techniques", "parents"]
+        cols += metric_keys
+        cols.append("path")
         out.append("| " + " | ".join(cols) + " |")
         out.append("|" + "|".join(["---"] * len(cols)) + "|")
-        for r in displayed_work:
-            parents = ",".join(_parent_ids(r)) or "-"
+        for r in work:
+            id_cell = r.node_id
+            if r.node_id in frontier_ids:
+                id_cell = f"{pareto_marker} {id_cell}"
+            outcome = r.meta.get("outcome")
+            outcome_cell = _short(outcome, 30) if outcome else "-"
+            techs = r.meta.get("techniques") or []
+            techs_cell = ",".join(techs[:3]) if techs else "-"
+            if len(techs) > 3:
+                techs_cell += f"+{len(techs) - 3}"
+            parents_cell = ",".join(_parent_id_only(r)) or "-"
             row = [
-                r.node_id,
-                parents,
+                id_cell,
                 str(r.meta.get("action", "?")),
-                _short(r.meta.get("direction"), 60),
+                outcome_cell,
+                techs_cell,
+                parents_cell,
             ]
-            for k in all_metric_keys:
-                v = (r.metrics or {}).get(k, "?")
-                row.append(_fmt_metric(v))
+            for k in metric_keys:
+                row.append(_fmt_metric((r.metrics or {}).get(k, "?")))
+            row.append(f"{nodes_dir_relpath}/{r.node_id}/")
             out.append("| " + " | ".join(row) + " |")
-        if hidden_work:
-            techs_hist: dict[str, int] = {}
-            for r in hidden_work:
-                for t in r.meta.get("techniques", []) or []:
-                    techs_hist[t] = techs_hist.get(t, 0) + 1
-            top_techs = sorted(
-                techs_hist.items(), key=lambda kv: -kv[1]
-            )[:10]
-            tech_summary = ", ".join(f"{t}({n})" for t, n in top_techs)
-            id_range = (
-                f"v{min(r.version_index for r in hidden_work)}.."
-                f"v{max(r.version_index for r in hidden_work)}"
-            )
-            out.append("")
-            out.append(
-                f"_+{len(hidden_work)} hidden work nodes (Pareto-dominated "
-                f"or older than the last {recent_keep})_ — version range "
-                f"{id_range}; top techniques: {tech_summary or '(none)'}"
-            )
     out.append("")
 
     out.append("## Paper nodes")
@@ -285,61 +267,49 @@ def format_graph_summary(
     if not papers:
         out.append("_(none yet)_")
     else:
-        out.append("| node_id | title | source | key_ideas |")
+        out.append("| node_id | title | source | path |")
         out.append("|---|---|---|---|")
         for r in papers:
             title = _short(r.meta.get("title"), 60)
             src = _short(r.meta.get("source") or r.meta.get("url"), 40)
-            n_ideas = r.meta.get("num_key_ideas")
-            if n_ideas is None:
-                n_ideas = "?"
-            out.append(f"| {r.node_id} | {title} | {src} | {n_ideas} |")
+            out.append(
+                f"| {r.node_id} | {title} | {src} | "
+                f"{nodes_dir_relpath}/{r.node_id}/ |"
+            )
     out.append("")
 
-    out.append("## Per-node detail")
+    out.append("## How to read a node")
     out.append("")
-    for r in displayed_records:
-        out.append(f"### {r.node_id}  ({r.node_type})")
-        parents = _parent_ids(r)
-        out.append(f"- parents: {', '.join(parents) if parents else '(none)'}")
-        if r.node_type == NODE_TYPE_WORK:
-            out.append(f"- action: {r.meta.get('action', '?')}")
-            out.append(f"- direction: {r.meta.get('direction', '?')}")
-            techs = r.meta.get("techniques") or []
-            if techs:
-                out.append(f"- techniques: {', '.join(techs)}")
-            if r.metrics:
-                m = ", ".join(f"{k}={_fmt_metric(v)}" for k, v in r.metrics.items())
-                out.append(f"- metrics: {m}")
-        else:
-            out.append(f"- title: {r.meta.get('title', '?')}")
-            out.append(f"- source: {r.meta.get('source') or r.meta.get('url') or '?'}")
-            authors = r.meta.get("authors") or []
-            if authors:
-                out.append(f"- authors: {', '.join(authors[:5])}")
-        rationale = r.meta.get("rationale")
-        if rationale:
-            out.append(f"- rationale: {_short(rationale, 200)}")
-        if r.notes_excerpt:
-            out.append("- notes excerpt:")
-            out.append("  ```")
-            for ln in r.notes_excerpt.splitlines()[:8]:
-                out.append("  " + ln)
-            out.append("  ```")
-        out.append("")
+    out.append(
+        "Work-node directories contain: `meta.json` (action, parents, "
+        "hypothesis, prediction, outcome, techniques), `report.md` "
+        "(Problem/Method/Setup/Results/Takeaways), `report_metrics.json` "
+        "(measured numbers), `code/run.py`, `notes.md`."
+    )
+    out.append("")
+    out.append(
+        "Paper-node directories contain: `meta.json` (title, authors, "
+        "source, year, techniques), `abstract.md`, `key_idea.md` "
+        "(3-5 derived bullets), `notes.md`."
+    )
+    out.append("")
+    out.append(
+        "Read selectively: for an idea you're considering, open the "
+        "1-2 most relevant parents' `report.md` / `key_idea.md` rather "
+        "than scanning everything."
+    )
     return "\n".join(out).rstrip() + "\n"
 
 
-def _parent_ids(r: NodeRecord) -> list[str]:
-    """parents may be `["w0_baseline"]` or `[{"node_id": ..., "relation": ...}]`."""
+def _parent_id_only(r: NodeRecord) -> list[str]:
+    """Return parent node_ids without relation suffixes (compact for index)."""
     raw = r.meta.get("parents") or []
     out: list[str] = []
     for p in raw:
         if isinstance(p, str):
             out.append(p)
         elif isinstance(p, dict) and "node_id" in p:
-            rel = p.get("relation")
-            out.append(f"{p['node_id']}({rel})" if rel else str(p["node_id"]))
+            out.append(str(p["node_id"]))
     return out
 
 

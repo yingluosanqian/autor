@@ -23,6 +23,26 @@ nodes/w<<ASSIGNED_N>>_<tag>/   # if you create a work node
 Do not write any node at any other version index. Do not modify any
 existing node.
 
+## Hard rule: NEVER touch any other node directory
+
+While scanning the graph you may notice another node looks
+**incomplete** — missing `report.md`, missing `report.zh.md`, missing
+`report_metrics.json`, etc. **Do NOT try to fix it.** That node belongs
+to a different round; the framework owns its lifecycle and will clean
+it up. Touching it (writing, adding, deleting any file inside another
+node's directory) is a hard audit violation that will fail your own
+round, regardless of how complete your own node is.
+
+The only files you write must live under
+`nodes/p<<ASSIGNED_N>>_<tag>/` or `nodes/w<<ASSIGNED_N>>_<tag>/`. If
+you need to copy code or data from another node, copy it INTO your
+own directory — never modify the source.
+
+This includes: do not add missing files to other nodes, do not "fix"
+typos, do not regenerate missing `notes.zh.md` files for other nodes,
+do not patch a parent's report.md even if it has obvious bugs.
+"Helpful patches" to other nodes are the #1 cause of audit failures.
+
 ---
 
 # Round mode
@@ -31,18 +51,42 @@ existing node.
 
 ---
 
+# Reading the graph
+
+The graph state below is an **index, not a dump**. Each node is one row
+showing id, action, outcome, techniques, parents, key metric numbers,
+and a `path` like `nodes/w42_<tag>/`.
+
+**Use your `Read` tool to fetch any file you actually want to inspect.**
+The framework deliberately does NOT inline reports, abstracts, code,
+or notes — opening 1-2 highly-relevant nodes in detail beats skimming
+50 short summaries.
+
+Suggested reading discipline before you decide what to do:
+
+- For every **parent** you plan to cite, `Read` its `report.md` (work)
+  or `abstract.md` + `key_idea.md` (paper) in full. Citing a node
+  without reading it is the fastest way to write a vacuous merge.
+- Skim the `outcome` column. **Refuted** nodes are not failures to
+  ignore — they tell you a specific mechanism does not work in this
+  regime. Reading 1-2 refuted reports often points you at the next
+  attack angle.
+- If you're considering merging two work nodes, read both their
+  `report.md` `## Takeaways` sections to confirm they actually
+  cover **complementary** failure modes (not the same one twice).
+
 # Diversity preference (advisory but strong)
 
-Survey the `techniques` field of every existing work node in the graph
-state below. If your initial instinct overlaps ≥ 2 techniques tags
-with the last 3 committed work nodes, **the framework prefers you
-switch to something different**. "Different" means:
+Survey the `techniques` column. If your initial instinct overlaps ≥ 2
+technique tags with the last 3 committed work nodes, **the framework
+prefers you switch to something different**. "Different" means:
 
-- a method **family** that hasn't appeared yet — read the seed paper
-  pool and ask which broad approaches are still un-tried, then pick
-  the one with the cleanest mapping to spec.md's metric axes.
-- OR a previously-unused **structural axis** — re-read every prior
-  work-node's `meta.json` and look for a hyperparameter or a
+- a method **family** that hasn't appeared yet — open the seed paper
+  pool (paper-node `key_idea.md` files) and ask which broad approaches
+  are still un-tried, then pick the one with the cleanest mapping to
+  spec.md's metric axes.
+- OR a previously-unused **structural axis** — re-read 2-3 prior
+  work-node `meta.json` files and look for a hyperparameter or a
   preprocessing step that has been silently fixed across all of
   them; varying that fixed thing is often a cheap win.
 
@@ -55,20 +99,6 @@ It is acceptable to fail. A high-variance node that crashes is more
 informative than the 4th near-duplicate of an existing pattern. Lean
 into ambitious methods even when you suspect they will Pareto-lose
 the safer alternative.
-
----
-
-# Reading parent papers
-
-When you cite a paper as `implements` / `inspired_by` / `cites`, it is
-**strongly recommended** that you actually `Read` that paper's
-`abstract.md` AND `key_idea.md` in full before writing your own code.
-The graph summary below only gives titles + a short notes excerpt;
-the real method details live in those files.
-
-You may skip this for famously-known papers (e.g. QLoRA), but for any
-paper whose techniques you don't already remember exactly, reading
-beats guessing.
 
 ---
 
@@ -136,11 +166,21 @@ nodes/w<<ASSIGNED_N>>_<tag>/
 │   ├── run.py        # entry point — produces ../report_metrics.json
 │   ├── README.md
 │   └── <other files as needed>
-├── report.md
+├── report.md         # English version (canonical)
+├── report.zh.md      # Chinese version (same content, same structure)
 ├── report_metrics.json   # written by run.py
 ├── meta.json
-└── notes.md
+├── notes.md          # English version
+└── notes.zh.md       # Chinese version
 ```
+
+**Bilingual requirement**: every work node must ship `report.md` AND
+`report.zh.md` (and likewise `notes.md` AND `notes.zh.md`). The two
+language versions describe the same node — same section structure,
+same numbers in the Results table, same takeaways. Translate the
+prose, not the numbers; section headers can be `## 1. Starting point`
+in `report.md` and `## 1. 起点节点` in `report.zh.md`. **Both files
+are required; missing either is an audit failure.**
 
 `parents` MUST cite the paper(s) and/or work node(s) the approach
 draws from, each with a `relation` of `inspired_by` / `implements` /
@@ -289,34 +329,106 @@ variant that does, and explain in `notes.md` what was scoped down.
 
 ---
 
-# `report.md` structure for work nodes
+# `report.md` / `report.zh.md` structure for work nodes
+
+The report is the **primary artefact a human will read** to understand
+what this node did. The framework's review/PDF tooling draws directly
+from it. Treat it like a self-contained mini-paper written for a
+reader who has NOT read the rest of the graph.
+
+**You must write both `report.md` (English) and `report.zh.md`
+(Chinese).** Same structure, same numbers, translated prose. The
+sections below show English headers; in `report.zh.md` use the
+Chinese headers given in parentheses.
+
+## Writing style — read this carefully
+
+- **Plain language wins.** Explain what the method does in words a
+  reader unfamiliar with this exact subfield could follow. If you
+  use a domain term (e.g. "per-channel quantization"), spend one
+  short sentence saying what it is in your own words before using it.
+- **Do not invent or stack new terminology.** If you call your
+  method "BlockResidualSparseHybrid", you have already failed — the
+  reader does not know what that means and now you have to define
+  four things instead of one. Describe the mechanism instead:
+  *"we split each block into a dense base and a small set of larger
+  outliers stored separately"*. Save catchy names for after the
+  method actually wins.
+- **No name-dropping without explanation.** Saying "applies the
+  CacheGen residual idea" is fine ONLY if you also say in one
+  sentence what that idea is. Assume the reader has not opened
+  `nodes/p<X>_cachegen/key_idea.md`.
+- **Numbers need anchors.** "achieved X bpe" tells the reader
+  nothing. "achieved X bpe vs the simple-quant baseline at Y bpe
+  (Δ = …)" does. Always compare against at least one parent or
+  baseline result.
+- **Be short, not breezy.** Each section under 200 words is fine;
+  longer is usually padding. Drop hedging adjectives.
+- **Honest assessment, not press release.** If the result is
+  underwhelming, say so plainly. The framework actively values
+  honest refutations — see the `outcome` field in `meta.json`.
+
+## Required section structure
 
 ```
 # <task_name> — w<<ASSIGNED_N>>_<tag>
 
-## Problem
-2–4 sentences on the slice of spec.md this work tackles, and how it
-relates to the parent node(s).
+## 1. Starting point — which node(s) this builds on   (起点节点)
+- "We start from `w<Y>_<parent_tag>`" (or "we merge `w<Y>` with `w<Z>`",
+  or "we implement the idea from `p<X>_<paper_tag>`").
+- One short paragraph on what those starting nodes did and what
+  result they got. Don't assume the reader has opened them.
 
-## Method
-Plain-language description of what the implementation does. Reference
-parent nodes by id (e.g. "we extend `w<Y>_<tag>` by …",
-"implements the core idea from `p<X>_<tag>`"). Code blocks ≤ ~10 lines; cite
-`code/run.py` for full source.
+## 2. Motivation — why try this   (动机)
+- What gap or weakness in the starting node(s) prompted this
+  attempt? Be concrete: "w<Y> hit a ceiling at metric X = 0.5
+  because Z; we want to push past that ceiling by addressing Z."
+- If the motivation came from reading a paper, say which one and
+  what idea you took from it (in your own words, not the paper's
+  jargon).
 
-## Setup
-- inputs (shape, dtype, seed) — must follow spec.md section 5
-- environment (Python version, package versions)
+## 3. Observation / connection — what did you notice   (观察 / 联想)
+- What pattern in the existing graph or in your starting node's
+  results led you to this idea? "Looking at w<A>, w<B>, w<C> all
+  using technique T, we noticed they all under-perform on metric M;
+  T may be the wrong tool for M because …"
+- This section is short (1-3 sentences) and may be empty for purely
+  paper-port work — say so if so.
 
-## Results
-Table over the metrics from spec.md frontmatter. Numbers MUST match
-`report_metrics.json` exactly. Compare to parent work node(s) where
-they exist, in the same table.
+## 4. What you did — the method in plain words   (尝试的解决方案)
+- Describe the implementation step by step, in plain language. No
+  acronyms unless you defined them above. No invented compound names.
+- 1-2 short code blocks (≤10 lines) at most, citing `code/run.py`
+  for the full source. Code is for clarity, not bulk.
+- If you reused an existing approach (paper port or extension),
+  say "this is roughly the standard X approach as described in
+  `p<Y>_<tag>`'s key_idea.md" and only describe what you changed.
 
-## Takeaways
-2–4 bullets: what this run shows, where it falls short, what direction
-a future work node should attack next.
+## 5. Results — what happened   (实验结果)
+- A table over the metrics in `spec.md`'s frontmatter. Numbers MUST
+  match `report_metrics.json` exactly.
+- The table must include **at least one parent or baseline row**
+  for direct comparison. If multiple parents, include them all.
+- One short paragraph below the table: in plain words, did the
+  result match the prediction in `meta.json`? What does that mean?
+  This paragraph is the evidence behind your `outcome` field.
+
+## 6. Honest takeaways   (总结与反思)
+- 2-4 bullets. Each bullet is one specific thing — what worked,
+  what did not, and what a future round should try next. Don't
+  generalise vaguely; say which lever to pull.
 ```
+
+The Chinese version uses the parenthesised headers
+(起点节点 / 动机 / 观察 / 尝试的解决方案 / 实验结果 / 总结与反思).
+Same content, same numbers, translated prose. Code blocks and metric
+numbers are not translated.
+
+`notes.md` and `notes.zh.md` (both required) follow the same
+plain-language rules. Use them for design choices that don't fit in
+the report (e.g. "we considered approach A but rejected it because B";
+"the data has property C which we exploit at line D of run.py").
+100-300 words is the right size — same content, two languages.
 
 ---
 
@@ -334,7 +446,16 @@ a future work node should attack next.
     and its keys are EXACTLY the metric names in `spec.md`'s
     frontmatter (no extras, no missing);
   - every metric value is a number (`int` or `float`, not a string);
-  - `report.md`'s `## Results` numbers match `report_metrics.json`.
+  - both `report.md` (English) and `report.zh.md` (Chinese) exist
+    at the node root, with all six sections in order: Starting point /
+    Motivation / Observation / What you did / Results / Takeaways
+    (起点节点 / 动机 / 观察 / 尝试的解决方案 / 实验结果 / 总结), written
+    in plain language without invented terminology;
+  - both `notes.md` (English) and `notes.zh.md` (Chinese) exist at the
+    node root with the same content in both languages;
+  - the Results table in both versions includes at least one parent
+    or baseline row for direct numerical comparison;
+  - Results numbers in both versions match `report_metrics.json`.
   - `meta.json` has `hypothesis`, `prediction`, `outcome` populated:
     - `hypothesis` names a specific mechanism + comparison anchor + numeric target
     - `prediction` is concrete (specific metric values, ranges, or "≤"/"≥"
@@ -381,4 +502,4 @@ as binding-ish unless they conflict with `spec.md`.
 
 # Current graph state
 
-<<GRAPH_SUMMARY>>
+<<GRAPH_INDEX>>

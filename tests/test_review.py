@@ -74,12 +74,16 @@ def write_work(
     techniques: list[str] | None = None,
     parents: list | None = None,
     provenance: str | None = None,
+    outcome: str | None = None,
+    hypothesis: str | None = None,
+    prediction: str | None = None,
+    report_md: str | None = None,
 ) -> None:
     nd = td / "nodes" / f"w{n}_{tag}"
     nd.mkdir(parents=True, exist_ok=True)
     (nd / "code").mkdir(exist_ok=True)
     (nd / "code" / "run.py").write_text("x")
-    (nd / "report.md").write_text("r")
+    (nd / "report.md").write_text(report_md or "r")
     if metrics is not None:
         (nd / "report_metrics.json").write_text(json.dumps(metrics))
     meta = {
@@ -93,7 +97,29 @@ def write_work(
     }
     if provenance:
         meta["provenance"] = provenance
+    if outcome is not None:
+        meta["outcome"] = outcome
+    if hypothesis is not None:
+        meta["hypothesis"] = hypothesis
+    if prediction is not None:
+        meta["prediction"] = prediction
     (nd / "meta.json").write_text(json.dumps(meta))
+
+
+def write_reservation_log(td: Path, entries: list[tuple[int, str]]) -> None:
+    """Write a synthetic _reservations.jsonl with (reserved_n, status) pairs."""
+    lines = []
+    for i, (n, status) in enumerate(entries):
+        rid = f"r-test-{i}"
+        lines.append(json.dumps({
+            "event": "open", "reservation_id": rid,
+            "reserved_n": n, "start_ts": "2026-04-26T00:00:00+00:00",
+        }))
+        lines.append(json.dumps({
+            "event": "close", "reservation_id": rid,
+            "status": status, "end_ts": "2026-04-26T00:01:00+00:00",
+        }))
+    (td / "_reservations.jsonl").write_text("\n".join(lines) + "\n")
 
 
 # ------------- tests -------------
@@ -239,6 +265,184 @@ def test_review_on_empty_graph():
         check("output mentions no picks gracefully", "no picks" in md.lower())
 
 
+def test_informative_refutations_surfaces_concrete_hypotheses():
+    """Refuted nodes whose hypothesis is concrete (mechanism + anchor +
+    target) get a sidebar pick. Refuted-but-vague nodes do NOT."""
+    print("\n[review.compute_informative_refutations]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        write_spec(td, [("m", "lower")])
+        # Concrete refutation — should be surfaced
+        write_work(
+            td, 0, "concrete",
+            metrics={"m": 0.9},
+            outcome="refuted — predicted m ≤ 0.4 but measured 0.9",
+            hypothesis="per-channel quantization can hold m ≤ 0.4 vs baseline m=0.5 by absorbing outlier energy in the scale row",
+            prediction="m ≤ 0.4",
+        )
+        # Vague refutation — should NOT be surfaced
+        write_work(
+            td, 1, "vague",
+            metrics={"m": 0.7},
+            outcome="refuted",
+            hypothesis="exploratory — no specific claim",
+            prediction=None,
+        )
+        # Supported refutation-shape (outcome=supported) — not a refutation at all
+        write_work(
+            td, 2, "supp",
+            metrics={"m": 0.3},
+            outcome="supported — measured 0.3 within predicted 0.4 bound",
+            hypothesis="similar to w0 — same mechanism but smaller block",
+            prediction="m ≤ 0.4",
+        )
+        rep = review.compute_review(td)
+        ids = [p.node_id for p in
+               rep.picks_by_category.get(review.CATEGORY_INFORMATIVE_REFUTATIONS, [])]
+        check("concrete refutation surfaced", "w0_concrete" in ids, str(ids))
+        check("vague refutation NOT surfaced", "w1_vague" not in ids, str(ids))
+        check("supported NOT in refutations", "w2_supp" not in ids, str(ids))
+
+
+def test_audit_failed_recovery_surfaces_substantial_rejected_nodes():
+    """audit_failed nodes with a real report.md are surfaced in the
+    recovery sidebar; trivial / empty audit_failed nodes are not."""
+    print("\n[review.compute_audit_failed_recovery]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        write_spec(td, [("m", "lower")])
+        # Substantial audit_failed node
+        write_work(
+            td, 0, "rejected_substantial",
+            metrics={"m": 0.4},
+            report_md=("# Result\n\n" + "x" * 500),
+        )
+        # Trivial audit_failed node — should NOT be surfaced
+        write_work(
+            td, 1, "rejected_thin",
+            metrics={"m": 0.5},
+            report_md="t",  # too short
+        )
+        # Committed node — appears in main rankings, not sidebar
+        write_work(
+            td, 2, "ok",
+            metrics={"m": 0.3},
+            report_md=("# OK\n\n" + "y" * 500),
+        )
+        # Reservation log: w0/w1 audit_failed, w2 committed
+        write_reservation_log(td, [
+            (0, "audit_failed"),
+            (1, "audit_failed"),
+            (2, "committed"),
+        ])
+        rep = review.compute_review(td)
+        rec_ids = [p.node_id for p in
+                   rep.picks_by_category.get(review.CATEGORY_AUDIT_FAILED_RECOVERY, [])]
+        check("substantial audit_failed surfaced",
+              "w0_rejected_substantial" in rec_ids, str(rec_ids))
+        check("thin audit_failed NOT surfaced",
+              "w1_rejected_thin" not in rec_ids, str(rec_ids))
+        # The recovery rationale must clearly flag the numbers as unverified
+        if rec_ids:
+            sub = next(p for p in
+                       rep.picks_by_category[review.CATEGORY_AUDIT_FAILED_RECOVERY]
+                       if p.node_id == "w0_rejected_substantial")
+            check("rationale flags UNVERIFIED",
+                  "UNVERIFIED" in sub.rationale or "unverified" in sub.rationale.lower(),
+                  sub.rationale)
+
+
+def test_audit_failed_excluded_from_main_rankings():
+    """audit_failed nodes must NOT appear in Pareto / near_baseline /
+    novelty / outlier / lineage_hub. Their numbers may be unverified."""
+    print("\n[review: audit_failed nodes excluded from main rankings]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        write_spec(td, [("m", "lower")])
+        # w0 has GREAT numbers but is audit_failed — should NOT win Pareto
+        write_work(td, 0, "rejected_winner", metrics={"m": 0.0001},
+                   report_md="# r\n\n" + "x" * 500)
+        write_work(td, 1, "ok", metrics={"m": 0.5},
+                   report_md="# r\n\n" + "x" * 500)
+        write_reservation_log(td, [
+            (0, "audit_failed"),
+            (1, "committed"),
+        ])
+        rep = review.compute_review(td)
+        main_cats = [
+            review.CATEGORY_PARETO,
+            review.CATEGORY_NEAR_BASELINE,
+            review.CATEGORY_NOVELTY,
+            review.CATEGORY_OUTLIER,
+            review.CATEGORY_LINEAGE_HUB,
+        ]
+        main_ids = [
+            p.node_id
+            for cat in main_cats
+            for p in rep.picks_by_category.get(cat, [])
+        ]
+        check("audit_failed winner NOT in main rankings",
+              "w0_rejected_winner" not in main_ids, str(main_ids))
+        # But it CAN appear in the recovery sidebar
+        rec_ids = [p.node_id for p in
+                   rep.picks_by_category.get(review.CATEGORY_AUDIT_FAILED_RECOVERY, [])]
+        check("audit_failed winner in recovery sidebar",
+              "w0_rejected_winner" in rec_ids, str(rec_ids))
+
+
+def test_render_md_uses_paths_not_inlined_reports():
+    """The rendered review must point at paths, not embed full report
+    content. This is the path-only contract."""
+    print("\n[review render: path-only, no inlined reports]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        write_spec(td, [("m", "lower")])
+        write_work(
+            td, 0, "n0",
+            metrics={"m": 0.1},
+            report_md="DISTINCTIVE_REPORT_BODY_THAT_MUST_NOT_LEAK " * 50,
+        )
+        nd = td / "nodes" / "w0_n0"
+        (nd / "notes.md").write_text("DISTINCTIVE_NOTES_BODY")
+        rep = review.compute_review(td)
+        md = review.render_review_md(rep)
+        check("output references path nodes/w0_n0/",
+              "nodes/w0_n0/" in md, md[:500])
+        check("report body NOT inlined",
+              "DISTINCTIVE_REPORT_BODY" not in md)
+        check("notes body NOT inlined",
+              "DISTINCTIVE_NOTES_BODY" not in md)
+
+
+def test_render_md_includes_sidebar_categories_with_clear_labels():
+    print("\n[review render: sidebars are labelled distinctly]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        write_spec(td, [("m", "lower")])
+        # One concrete refuted node, one substantial audit_failed node
+        write_work(
+            td, 0, "refuted",
+            metrics={"m": 0.9},
+            outcome="refuted — predicted ≤0.4 but got 0.9",
+            hypothesis="extending baseline with X should hold m ≤ 0.4 by leveraging outlier sparsity",
+            prediction="m ≤ 0.4",
+        )
+        write_work(td, 1, "rejected", metrics={"m": 0.3},
+                   report_md="# r\n\n" + "x" * 500)
+        write_reservation_log(td, [
+            (0, "committed"),
+            (1, "audit_failed"),
+        ])
+        rep = review.compute_review(td)
+        md = review.render_review_md(rep)
+        check("Informative refutations heading present",
+              "Informative refutations" in md, md[:1000])
+        check("Audit-failed heading present",
+              "Audit-failed" in md or "audit_failed" in md.lower())
+        check("UNVERIFIED warning surfaced",
+              "UNVERIFIED" in md or "unverified" in md.lower())
+
+
 def test_review_without_metric_directions():
     """If spec.md has no readable metric directions, pareto/near-baseline/
     outlier all degrade gracefully (return empty), but novelty + lineage
@@ -270,6 +474,11 @@ def main() -> int:
     test_render_md_no_task_specific_text()
     test_review_on_empty_graph()
     test_review_without_metric_directions()
+    test_informative_refutations_surfaces_concrete_hypotheses()
+    test_audit_failed_recovery_surfaces_substantial_rejected_nodes()
+    test_audit_failed_excluded_from_main_rankings()
+    test_render_md_uses_paths_not_inlined_reports()
+    test_render_md_includes_sidebar_categories_with_clear_labels()
 
     print()
     if _failures:

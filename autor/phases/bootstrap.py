@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -237,7 +236,10 @@ def _audit_simple_baseline(task_dir: Path) -> list[str]:
         )
         return errors
     nd = task_dir / "nodes" / simple[0].node_id
-    for f in ("report.md", "report_metrics.json", "meta.json"):
+    for f in (
+        "report.md", "report.zh.md", "report_metrics.json", "meta.json",
+        "notes.md", "notes.zh.md",
+    ):
         if not (nd / f).is_file():
             errors.append(f"{simple[0].node_id}: missing {f}")
     if not (nd / "code").is_dir():
@@ -262,26 +264,13 @@ def _audit_simple_baseline(task_dir: Path) -> list[str]:
     return errors
 
 
-def _audit_sota_baselines(task_dir: Path, min_count: int = 1) -> list[str]:
-    errors: list[str] = []
-    records = scan_nodes(task_dir)
-    ports = [
-        r for r in records
-        if r.node_type == NODE_TYPE_WORK
-        and r.meta.get("provenance") == PROVENANCE_PUBLISHED_PORT
-    ]
-    if len(ports) < min_count:
-        errors.append(
-            f"need ≥{min_count} published_baseline_port work nodes, found {len(ports)}"
-        )
-    return errors
-
-
 def audit(task_dir: Path | str) -> tuple[list[str], list[str]]:
     """Top-level audit: is bootstrap done? Returns (missing, errors).
 
     Compatible with cli.py's idempotency check. "Done" means: spec.md +
-    data prep + ≥3 papers + 1 simple baseline + ≥1 SOTA baseline.
+    data prep + ≥3 papers + 1 simple baseline. SOTA baseline ports are
+    explicitly NOT a bootstrap concern — they belong in iterate, where
+    paper-driven implementations are the standard work.
     """
     task_dir = Path(task_dir).resolve()
     missing: list[str] = []
@@ -294,7 +283,6 @@ def audit(task_dir: Path | str) -> tuple[list[str], list[str]]:
     errors.extend(_audit_data_prep(task_dir))
     errors.extend(_audit_paper_subphase_min(task_dir))
     errors.extend(_audit_simple_baseline(task_dir))
-    errors.extend(_audit_sota_baselines(task_dir, min_count=1))
 
     return missing, errors
 
@@ -428,28 +416,6 @@ def _format_paper_pool(task_dir: Path) -> str:
     return "\n".join(lines)
 
 
-def _format_existing_baseline_ports(task_dir: Path) -> str:
-    records = scan_nodes(task_dir)
-    ports = [
-        r for r in records
-        if r.node_type == NODE_TYPE_WORK
-        and r.meta.get("provenance") == PROVENANCE_PUBLISHED_PORT
-    ]
-    if not ports:
-        return "_(none yet — you are the first baseline port)_"
-    lines: list[str] = []
-    for r in ports:
-        parents = [
-            p["node_id"] for p in (r.meta.get("parents") or [])
-            if isinstance(p, dict) and "node_id" in p
-        ]
-        lines.append(
-            f"- `{r.node_id}` (parents: {parents}, direction: "
-            f"{r.meta.get('direction', '?')[:80]})"
-        )
-    return "\n".join(lines)
-
-
 # ---------------------------- public entry ----------------------------
 
 
@@ -461,25 +427,29 @@ def run(
     model: str | None = None,
     worker_timeout_sec: float = 5400.0,
     reviewer_timeout_sec: float = 1800.0,
-    total_budget_sec: float = 14400.0,    # 4 hours total bootstrap budget
-    sota_min: int = 1,
     enable_reviewer_self_critique: bool = True,
+    # Legacy kwargs kept for caller compatibility — ignored. SOTA-port loop
+    # was removed: iterate is where paper-driven implementations belong.
+    total_budget_sec: float | None = None,
+    sota_min: int | None = None,
 ) -> BootstrapReport:
-    """Run all four bootstrap sub-phases. Stop on first FAIL.
+    """Run the three bootstrap sub-phases. Stop on first FAIL.
 
-    `total_budget_sec`: the orchestrator stops launching new SOTA-port
-    rounds when this many seconds have elapsed since `run()` started.
-    Sub-phase 1 (data prep), sub-phase 2 (papers), and sub-phase 3
-    (simple baseline) always run (no time-boxing on them — if they're
-    too slow, the user has bigger problems).
+    Sub-phases (all required):
+      1. data_prep      — produce `data/manifest.json` + canonical inputs
+      2. papers         — at least 3 paper nodes seeded
+      3. simple_baseline — exactly 1 trivial work node as a sanity check
+
+    No SOTA-baseline-port loop here anymore. Anything paper-driven /
+    method-implementation belongs in iterate.
     """
+    del total_budget_sec, sota_min  # legacy, unused
     task_dir = Path(task_dir).resolve()
     spec_text = _spec_text(task_dir)
     log_dir = task_dir / "_bootstrap_logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
     report = BootstrapReport(status="OK")
-    t_start = time.monotonic()
 
     # Sub-phase 1: data prep
     if not _audit_data_prep(task_dir):
@@ -563,97 +533,14 @@ def run(
             report.status = "FAIL_SIMPLE_BASELINE"
             return report
 
-    # Regenerate dashboard so subsequent SOTA workers see the simple baseline.
+    # Final dashboard regen so iterate sees a fresh state.
     metric_names = dashboard.read_metric_names(task_dir)
     dashboard.regenerate(task_dir, metric_names=metric_names)
 
-    # Sub-phase 4: SOTA baseline ports (loop in budget)
-    sota_attempts = 0
-    while True:
-        elapsed = time.monotonic() - t_start
-        remaining = total_budget_sec - elapsed
-        # Guarantee at least one attempt even if budget is short.
-        if sota_attempts >= 1 and remaining <= 0:
-            log.info("bootstrap: SOTA budget exhausted (elapsed=%.0fs)", elapsed)
-            break
-        # Stop if we already have enough ports — but always run at least sota_min.
-        existing_ports = _existing_port_count(task_dir)
-        if existing_ports >= sota_min and remaining <= 0:
-            break
-        # Soft cap: don't spawn another port if remaining is < worker_timeout_sec
-        # AND we already have ≥ sota_min — assume it can't finish.
-        if existing_ports >= sota_min and remaining < worker_timeout_sec:
-            log.info(
-                "bootstrap: stopping SOTA loop, remaining=%.0fs < worker_timeout=%.0fs "
-                "and have %d ≥ %d ports",
-                remaining, worker_timeout_sec, existing_ports, sota_min,
-            )
-            break
-
-        n, rid = _next_assigned_n(task_dir)
-        log.info(
-            "bootstrap SOTA port attempt #%d at N=%d (elapsed=%.0fs, "
-            "remaining=%.0fs)", sota_attempts + 1, n, elapsed, remaining,
-        )
-        try:
-            prompts = _build_prompts(
-                "baseline_port",
-                SPEC_MD=spec_text,
-                ASSIGNED_N=str(n),
-                PAPER_POOL=_format_paper_pool(task_dir),
-                EXISTING_BASELINE_PORTS=_format_existing_baseline_ports(task_dir),
-                REMAINING_BUDGET_SECONDS=str(int(max(remaining, 0))),
-            )
-            sp = _run_subphase(
-                task_dir,
-                name=f"baseline_port_{sota_attempts + 1}",
-                prompts=prompts,
-                audit_fn=lambda td: _audit_sota_baselines(
-                    td, min_count=existing_ports + 1
-                ),
-                max_retries=max_retries,
-                log_path=log_dir / f"04_baseline_port_{sota_attempts + 1:02d}.md",
-                model=model,
-                worker_timeout_sec=worker_timeout_sec,
-                reviewer_timeout_sec=reviewer_timeout_sec,
-            enable_reviewer_self_critique=enable_reviewer_self_critique,
-            )
-            close_reservation(
-                task_dir, rid,
-                status=CLOSE_COMMITTED if sp.status == "OK" else CLOSE_AUDIT_FAILED,
-            )
-        except Exception:
-            close_reservation(task_dir, rid, status=CLOSE_AUDIT_FAILED, reason="exception")
-            log.exception("bootstrap SOTA port crashed")
-            sp = SubPhaseReport(name=f"baseline_port_{sota_attempts + 1}", status="FAIL_REVIEW")
-        if sp.status == "OK":
-            for committed in sp.nodes_committed:
-                sp.deviations.extend(_read_work_node_deviations(task_dir, committed))
-        report.phases.append(sp)
-        sota_attempts += 1
-        # Regenerate dashboard each round so the next worker sees prior ports.
-        dashboard.regenerate(task_dir, metric_names=metric_names)
-
-        # If we've hit sota_min, declare bootstrap successful and break only
-        # when no time remains. If we've never succeeded once and just failed,
-        # try again until max_retries-style cap.
-        if sp.status == "OK" and existing_ports + 1 >= sota_min and remaining <= 0:
-            break
-        # Cap to avoid infinite loop if every port keeps failing.
-        if sota_attempts >= 8:
-            log.warning("bootstrap: SOTA loop hit attempt cap (8) — breaking")
-            break
-
-    if _existing_port_count(task_dir) < sota_min:
-        report.status = "FAIL_SOTA_BASELINES"
-        return report
+    # NOTE: SOTA baseline ports used to live here as sub-phase 4. Removed.
+    # Iterate is the right place for paper-driven implementations — its
+    # `add_paper` / `propose_work` actions cover what this loop did, and
+    # bootstrap should stay minimal (just enough to give iterate a starting
+    # point: one simple baseline + a small paper pool).
 
     return report
-
-
-def _existing_port_count(task_dir: Path) -> int:
-    return sum(
-        1 for r in scan_nodes(task_dir)
-        if r.node_type == NODE_TYPE_WORK
-        and r.meta.get("provenance") == PROVENANCE_PUBLISHED_PORT
-    )

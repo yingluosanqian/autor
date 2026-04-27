@@ -40,11 +40,18 @@ nodes/w<<ASSIGNED_N>>_baseline_<short_tag>/
 │   ├── <module>.py   # the trivial implementation (per sec 8c)
 │   ├── README.md
 ├── <any artifact files spec.md asks for, e.g. compressed.bin>
-├── report.md
+├── report.md         # English (canonical)
+├── report.zh.md      # Chinese (same content, translated prose)
 ├── report_metrics.json
 ├── meta.json
-└── notes.md
+├── notes.md          # English
+└── notes.zh.md       # Chinese
 ```
+
+**Bilingual requirement**: every work-node artefact written by you
+must ship `report.md` AND `report.zh.md` (and likewise `notes.md` AND
+`notes.zh.md`). Same numbers, same structure, translated prose only.
+Missing either language version is an audit failure.
 
 `meta.json`:
 

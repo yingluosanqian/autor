@@ -54,23 +54,78 @@ that is a contract violation — RETRY.
 
 ## Work-node specifics (if `node_type == "work"`)
 
+**Hard file-presence checklist — do this FIRST**: before reasoning
+about content, verify every required file exists at the node root.
+**Use your `Read` or `Bash` tool to actually `ls` the directory.**
+Do not assume files exist because the worker "claimed" they did:
+
+```
+nodes/<<ASSIGNED_N>>_<tag>/
+├── meta.json
+├── report.md
+├── report.zh.md
+├── report_metrics.json
+├── notes.md
+├── notes.zh.md
+└── code/
+    └── run.py   (and any modules it imports)
+```
+
+Any missing file → **immediate RETRY**, list which file. The framework
+hard-audits this AFTER you and will retire the round if you miss it,
+so be strict here.
+
 - `code/` directory exists and contains `run.py` plus any modules it
   uses.
 - `report_metrics.json` exists, valid JSON, has a key for **every**
   metric named in spec.md's frontmatter.
 - The values in `report_metrics.json` are plausible (not all zeros,
   not obvious sentinels, in the unit declared by spec.md).
-- The `## Results` table in `report.md` contains the same numbers as
+- Both `report.md` (English) AND `report.zh.md` (Chinese) exist
+  at the node root, with the **same** Results numbers and the same
+  six-section structure. Likewise both `notes.md` AND `notes.zh.md`
+  exist. Missing either language version → RETRY.
+- The Results table in each version contains the same numbers as
   `report_metrics.json` (rounding to ≥ 3 sig figs is fine; flagrant
   mismatch is RETRY).
-- `report.md` has the required sections (`Problem`, `Method`, `Setup`,
-  `Results`, `Takeaways`).
+- Each report has the six required sections in order: **Starting
+  point** / **Motivation** / **Observation** / **What you did
+  (method)** / **Results** / **Takeaways** (起点节点 / 动机 / 观察 /
+  尝试的解决方案 / 实验结果 / 总结 in the Chinese version). Section
+  headings are worker-controlled (numbered, prose, or pure markdown
+  headers all fine) but the **content** of each must be present and
+  identifiable in both languages.
+- The Results table contains at least one parent or baseline row for
+  direct comparison (the worker should not present standalone numbers
+  with no anchor).
 - `code/run.py` is a real implementation:
   - no `# TODO` / `# placeholder` / `pass` stubs in the metric path,
   - no fabricated metric writing (e.g. literal hardcoded numbers in
     the JSON write call).
 - For `merge_works`: the report meaningfully describes how the parent
   ideas were combined, not just listed side by side.
+
+## Plain-language check (soft)
+
+`report.md` is the primary artefact a human reads to understand this
+node. Skim it as if you were an outside reader who has not opened any
+other node:
+
+- Did the worker invent compound terminology
+  (e.g. "BlockResidualSparseHybrid") and use it without explaining the
+  mechanism in plain words? Note this — the prompt explicitly forbids
+  it. Soft RETRY if the entire method description hides behind such
+  invented names; PASS-with-note if it's only a label.
+- Did the worker reference paper concepts or parent-node techniques
+  by name without a one-sentence plain-language explanation? Note it.
+- Are the result numbers anchored against a parent or baseline, or
+  are they presented standalone? Standalone numbers are uninformative
+  for a reader without graph context — soft RETRY.
+
+These are quality-of-communication checks, not contract violations.
+Use RETRY only when the report is **substantively unintelligible** to
+an outside reader; for milder issues, list them as bullets but still
+PASS.
 
 ## Hypothesis-outcome alignment (soft check)
 
@@ -134,4 +189,15 @@ the worker can address each.
 
 # Graph state at the start of this round (for context)
 
-<<GRAPH_SUMMARY>>
+The block below is an **index** — every node listed once with id,
+action, outcome, techniques, parents, key metrics, and a path
+(`nodes/<id>/`). It does not contain full reports.
+
+If checking the new node requires comparing against prior work
+(e.g. the worker claims to merge two parents — did they actually
+combine the ideas, or just stack them?), use your `Read` tool to
+open the relevant parent files: `report.md`, `abstract.md`,
+`key_idea.md`, `notes.md`, `meta.json`. Always read the new node's
+`report.md` and `report_metrics.json` before issuing PASS.
+
+<<GRAPH_INDEX>>

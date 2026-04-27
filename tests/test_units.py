@@ -136,70 +136,158 @@ def test_scan_nodes_loads_metrics_for_work():
         eq("metrics dict present", recs[0].metrics, {"mae": 0.01, "bpe": 0.5})
 
 
-# --------------- graph.format_graph_summary ---------------
+# --------------- graph.format_graph_summary (now an INDEX) -------------
 
 
-def test_summary_handles_dict_and_str_parents():
-    print("\n[format_graph_summary parent normalization]")
+def test_index_lists_every_node_with_path():
+    """The new format_graph_summary is an INDEX — every node appears
+    once with its on-disk path. Full content (reports, abstracts) is
+    NOT inlined; readers use Read on the path."""
+    print("\n[format_graph_summary: INDEX has every node + path]")
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
-        make_paper(td, 0, "p0")
-        make_work(td, 1, "w1", parents=["p0_p0"])  # legacy str form
-        make_work(td, 2, "w2", parents=[
-            {"node_id": "w1_w1", "relation": "extends"},
-            {"node_id": "p0_p0", "relation": "cites"},
+        make_paper(td, 0, "smoothquant")
+        make_work(td, 1, "baseline", parents=["p0_smoothquant"])
+        make_work(td, 2, "merge", parents=[
+            {"node_id": "w1_baseline", "relation": "extends"},
+            {"node_id": "p0_smoothquant", "relation": "cites"},
         ])
         recs = graph.scan_nodes(td)
         s = graph.format_graph_summary(recs)
-        check("p0_p0 in summary", "p0_p0" in s)
-        check("relation marker rendered", "extends" in s, s)
-        check("legacy str parent rendered", "p0_p0" in s)
+        # Index header — must cue the AI to use Read
+        check("mentions Read tool", "Read" in s, s[:400])
+        check("calls itself an index", "index" in s.lower(), s[:400])
+        # Every node id appears
+        check("paper id in index", "p0_smoothquant" in s)
+        check("work id w1 in index", "w1_baseline" in s)
+        check("work id w2 in index", "w2_merge" in s)
+        # Paths point at nodes/<id>/
+        check("path nodes/p0_smoothquant/", "nodes/p0_smoothquant/" in s)
+        check("path nodes/w1_baseline/", "nodes/w1_baseline/" in s)
 
 
-def test_summary_truncates_when_many_work_nodes():
-    print("\n[format_graph_summary truncation under high node count]")
+def test_index_does_not_inline_reports_or_notes():
+    """Verify no report.md/abstract.md/notes content is inlined."""
+    print("\n[format_graph_summary: no inlined content]")
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
-        # Build a graph with 50 work nodes; only last 5 should be in
-        # the displayed table when pruning is active. Pareto frontier
-        # is also retained — we make w0 dominant on both axes so it
-        # always survives.
-        for n in range(50):
-            mae = 0.001 if n == 0 else (0.5 + 0.01 * n)
-            bpe = 0.1 if n == 0 else (0.9 - 0.001 * n)
-            make_work(td, n, f"node{n}",
-                      metrics={"mae": mae, "bpe": bpe})
+        make_paper(td, 0, "p0")
+        # Stuff distinctive content into notes.md / report.md / abstract.md
+        (td / "nodes" / "p0_p0" / "notes.md").write_text("DISTINCTIVE_NOTES_TOKEN")
+        (td / "nodes" / "p0_p0" / "abstract.md").write_text("DISTINCTIVE_ABSTRACT_TOKEN")
+        make_work(td, 1, "w1")
+        (td / "nodes" / "w1_w1" / "report.md").write_text("DISTINCTIVE_REPORT_TOKEN")
+        (td / "nodes" / "w1_w1" / "notes.md").write_text("DISTINCTIVE_NOTES_W1")
+        recs = graph.scan_nodes(td)
+        s = graph.format_graph_summary(recs)
+        check("notes content not inlined",
+              "DISTINCTIVE_NOTES_TOKEN" not in s, s[:300])
+        check("abstract content not inlined",
+              "DISTINCTIVE_ABSTRACT_TOKEN" not in s)
+        check("report content not inlined",
+              "DISTINCTIVE_REPORT_TOKEN" not in s)
+        check("w1 notes not inlined",
+              "DISTINCTIVE_NOTES_W1" not in s)
+
+
+def test_index_marks_pareto_frontier():
+    """When metric_directions is given, frontier rows get a ★ marker."""
+    print("\n[format_graph_summary: pareto marker]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        make_work(td, 0, "best", metrics={"a": 0.0, "b": 0.0})
+        make_work(td, 1, "dom",  metrics={"a": 0.5, "b": 0.5})
         recs = graph.scan_nodes(td)
         s = graph.format_graph_summary(
             recs,
-            metric_names=["mae", "bpe"],
-            metric_directions={"mae": "lower", "bpe": "lower"},
-            max_work_nodes_displayed=10,
-            recent_keep=3,
+            metric_names=["a", "b"],
+            metric_directions={"a": "lower", "b": "lower"},
         )
-        check("summary mentions hidden count",
-              "hidden work nodes" in s, s[:200])
-        check("dominant w0_node0 still in summary",
-              "w0_node0" in s, "w0 should be on Pareto frontier")
-        check("most recent w49 in summary",
-              "w49_node49" in s)
-        # An old non-dominant node (w20) should be hidden
-        check("old non-Pareto node is hidden",
-              "w20_node20" not in s.split("Per-node detail")[1] if "Per-node detail" in s else True)
+        # w0_best dominates w1_dom — w0 should have ★, w1 should not.
+        best_line = [ln for ln in s.splitlines() if "w0_best" in ln][0]
+        dom_line = [ln for ln in s.splitlines() if "w1_dom" in ln][0]
+        check("w0_best row marked", "★" in best_line, best_line)
+        check("w1_dom row not marked", "★" not in dom_line, dom_line)
 
 
-def test_summary_with_explicit_metric_names_pads_missing():
-    print("\n[format_graph_summary missing metrics rendered as ?]")
+def test_index_includes_outcome_column():
+    """Every work row shows its `outcome` so the reader can scan for
+    refuted claims (which are first-class research output)."""
+    print("\n[format_graph_summary: outcome column]")
     with tempfile.TemporaryDirectory() as t:
         td = Path(t)
-        make_work(td, 0, "x", metrics={"mae": 0.01})  # missing bpe
+        # Work node with explicit outcome
+        nd = td / "nodes" / "w0_x"
+        nd.mkdir(parents=True)
+        (nd / "code").mkdir()
+        (nd / "code" / "run.py").write_text("x")
+        (nd / "report.md").write_text("r")
+        (nd / "report_metrics.json").write_text(json.dumps({"a": 1.0}))
+        (nd / "meta.json").write_text(json.dumps({
+            "node_id": "w0_x", "node_type": "work", "version_index": 0,
+            "parents": [], "action": "propose_work",
+            "outcome": "refuted — predicted 0.5, got 0.9",
+        }))
         recs = graph.scan_nodes(td)
-        s = graph.format_graph_summary(recs, metric_names=["mae", "bpe"])
-        check("bpe column present", "bpe" in s)
-        # The row for w0 should have ? for bpe
-        row_lines = [ln for ln in s.splitlines() if "w0_x" in ln]
-        check("at least one row line for w0_x", len(row_lines) >= 1)
-        check("? marker present in some row", any("?" in ln for ln in row_lines), row_lines)
+        s = graph.format_graph_summary(recs)
+        check("outcome surfaces", "refuted" in s, s)
+
+
+def test_audit_requires_bilingual_work_node_artefacts():
+    """Work nodes must ship both English and Chinese report.md / notes.md.
+    Missing .zh.md must surface as an audit error."""
+    print("\n[iterate audit: bilingual report/notes required]")
+    from autor.phases import iterate as it
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        nd = td / "nodes" / "w0_x"
+        nd.mkdir(parents=True)
+        (nd / "code").mkdir()
+        (nd / "code" / "run.py").write_text("x")
+        # Write English versions but skip Chinese
+        (nd / "report.md").write_text("# r\n")
+        (nd / "notes.md").write_text("n")
+        (nd / "report_metrics.json").write_text(json.dumps({"a": 0.1}))
+        (nd / "meta.json").write_text(json.dumps({
+            "node_id": "w0_x", "node_type": "work", "version_index": 0,
+            "parents": [], "action": "propose_work",
+        }))
+        errors = it._audit_new_node(td, "w0_x", 0)
+        check("missing report.zh.md flagged",
+              any("report.zh.md" in e for e in errors), errors)
+        check("missing notes.zh.md flagged",
+              any("notes.zh.md" in e for e in errors), errors)
+        # Now add the Chinese versions; audit should pass on file-presence side
+        (nd / "report.zh.md").write_text("# r 中文\n")
+        (nd / "notes.zh.md").write_text("中文")
+        errors2 = it._audit_new_node(td, "w0_x", 0)
+        check("no missing-file errors after adding zh files",
+              not any("missing" in e for e in errors2), errors2)
+
+
+def test_index_cost_is_flat_in_node_count():
+    """Adding many nodes should not balloon the index — it scales as
+    1 row per node, not as embedded report content."""
+    print("\n[format_graph_summary: flat cost per node]")
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        for n in range(100):
+            make_work(td, n, f"node{n}", metrics={"a": float(n), "b": float(n)})
+            # Each report.md is 5 KB of synthetic content — should NOT
+            # show up in the index.
+            (td / "nodes" / f"w{n}_node{n}" / "report.md").write_text("z" * 5000)
+            (td / "nodes" / f"w{n}_node{n}" / "notes.md").write_text("y" * 5000)
+        recs = graph.scan_nodes(td)
+        s = graph.format_graph_summary(recs, metric_names=["a", "b"])
+        # Output should be small (a few rows of metadata, not 100×10KB)
+        size = len(s)
+        check("index stays under 30 KB even with 100 nodes",
+              size < 30_000, f"index size {size} bytes")
+        check("none of the synthetic content leaked",
+              "z" * 100 not in s and "y" * 100 not in s)
+        # All 100 ids should still be present
+        missing = [n for n in range(100) if f"w{n}_node{n}" not in s]
+        check("all 100 work ids present", len(missing) == 0, str(missing[:5]))
 
 
 # --------------- dashboard.read_metric_names ---------------
@@ -454,9 +542,12 @@ def main() -> int:
     test_scan_nodes_skips_unparseable_dirs()
     test_scan_nodes_handles_invalid_json_meta()
     test_scan_nodes_loads_metrics_for_work()
-    test_summary_handles_dict_and_str_parents()
-    test_summary_truncates_when_many_work_nodes()
-    test_summary_with_explicit_metric_names_pads_missing()
+    test_index_lists_every_node_with_path()
+    test_index_does_not_inline_reports_or_notes()
+    test_index_marks_pareto_frontier()
+    test_index_includes_outcome_column()
+    test_audit_requires_bilingual_work_node_artefacts()
+    test_index_cost_is_flat_in_node_count()
     test_read_required_data_fields_basic()
     test_read_required_data_fields_absent()
     test_read_metric_names_basic()

@@ -94,3 +94,45 @@ Parked. Re-evaluate when:
 - The current diversity-preference + forced-add-paper-period mechanism
   has been observed across ≥30 rounds, enough to see whether it
   produces creative output or also plateaus into grid-search.
+
+---
+
+## PDF redesign (parked)
+
+The current Chinese paper-style PDF builder (`/tmp/build_review_pdf_zh_v2.py`)
+fails the "external reader without context" test:
+
+- Heavy use of internal node ids (`w23`, `p13`) that mean nothing to
+  outsiders — readers can't tell which method is being discussed
+  without flipping to the index.
+- Every method should be **self-contained**: explain (a) the problem
+  this method tackles, (b) the core idea in plain language, (c) what
+  was actually done in the experiment, (d) the result, (e) one
+  honest assessment line. No pre-existing knowledge of the graph
+  should be required.
+- Avoid jargon stacks. Methods named only by the worker's invented
+  combo-string ("CacheGen-groupwise blockwise residual") are
+  meaningless to a reader who hasn't read CacheGen.
+- Numbers must be anchored: "X bpe" alone tells you nothing; "X bpe
+  vs the simple-quant baseline of Y" does.
+
+When picking this up, redesign the PDF generator to:
+
+1. Replace every internal id (`w23`) with a human-readable method
+   label (e.g. "the per-channel residual variant").
+2. Per-method section structure forced by template, not LLM-discretion:
+   - 是什么问题 (what problem)
+   - 核心思想 (core idea — one paragraph in plain Chinese, no jargon)
+   - 怎么做的 (what was actually run)
+   - 结果如何 (result, with anchor to baseline)
+   - 优缺点 (honest assessment)
+3. Include a glossary of any technical term used (FP8, KV cache, etc.)
+   so the reader can self-resolve unfamiliar acronyms without a
+   web search.
+4. The Pareto plot should annotate points with method labels, not
+   node ids.
+
+Defer until report.md / notes.md prompt revision (plain-language
+rewrite — see iterate_worker.md updates) lands and is observed across
+≥1 full task run; if the worker writes legible reports the PDF
+generator's job becomes trivial.

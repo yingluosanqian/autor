@@ -187,13 +187,23 @@ def write_work(
     (nd / "code" / "README.md").write_text("how to run\n")
     metrics = metrics or {"mean_abs_err": 0.012, "bytes_per_element": 1.0}
     (nd / "report_metrics.json").write_text(json.dumps(metrics))
-    (nd / "report.md").write_text(
-        f"# w{n}_{tag}\n\n## Problem\nx\n\n## Method\ny\n\n## Setup\nz\n\n"
-        f"## Results\n{json.dumps(metrics)}\n\n## Takeaways\n- t\n"
+    en_report = (
+        f"# w{n}_{tag}\n\n## 1. Starting point\nx\n\n## 2. Motivation\ny\n\n"
+        f"## 3. Observation\nz\n\n## 4. Method\nq\n\n"
+        f"## 5. Results\n{json.dumps(metrics)}\n\n## 6. Takeaways\n- t\n"
     )
-    (nd / "notes.md").write_text(
+    zh_report = (
+        f"# w{n}_{tag}\n\n## 1. 起点节点\nx\n\n## 2. 动机\ny\n\n"
+        f"## 3. 观察\nz\n\n## 4. 尝试的解决方案\nq\n\n"
+        f"## 5. 实验结果\n{json.dumps(metrics)}\n\n## 6. 总结\n- t\n"
+    )
+    (nd / "report.md").write_text(en_report)
+    (nd / "report.zh.md").write_text(zh_report)
+    notes_text = (
         "Notes about the design decisions and what was deliberately not tried. " * 6
     )
+    (nd / "notes.md").write_text(notes_text)
+    (nd / "notes.zh.md").write_text(notes_text)
     (nd / "meta.json").write_text(json.dumps({
         "node_id": f"w{n}_{tag}",
         "node_type": "work",
@@ -322,29 +332,25 @@ def test_bootstrap_phase(tmp: Path):
     # at the right time. Easiest: install once with the script being a
     # round-robin over all 4 worker functions; sessions consume from
     # one shared list.
-    workers = [w_data, w_papers, w_simple, w_port]
-    reviewers = [r_pass, r_pass, r_pass, r_pass]
+    workers = [w_data, w_papers, w_simple]
+    reviewers = [r_pass, r_pass, r_pass]
     fake_make, _ = _install_mock_backend(workers, reviewers)
 
     # In multi-phase bootstrap, each sub-phase calls make_session twice
     # (worker + reviewer). The mock helper assigns the full script list
     # to every new worker session, but each consumes the script in
     # order → first sub-phase's worker pops w_data, second pops w_papers,
-    # etc. Reviewer sessions independently pop r_pass each time.
-    # Tiny budget (0.001s) so the SOTA loop exits after the first port
-    # commits (existing_ports ≥ sota_min and remaining ≤ 0). Without this,
-    # fast mocks burn through the worker_script with no useful work.
+    # third pops w_simple. Reviewer sessions independently pop r_pass.
     br = bootstrap.run(
         tmp, max_retries=3, model=None,
         worker_timeout_sec=10, reviewer_timeout_sec=10,
-        total_budget_sec=0.001, sota_min=1,
         enable_reviewer_self_critique=False,
     )
     assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
     print(f"  phases run: {[p.name for p in br.phases]}")
     print(f"  papers={br.seeded_papers}, work={br.seeded_work}")
     assert_true(len(br.seeded_papers) >= 3, "≥3 papers seeded")
-    assert_true(len(br.seeded_work) >= 2, "≥2 work nodes (simple + port)")
+    assert_true(len(br.seeded_work) >= 1, "≥1 simple-baseline work node")
     assert_true((tmp / "dashboard.md").is_file(), "dashboard.md regenerated")
     assert_true((tmp / "data" / "manifest.json").is_file(),
                 "data/manifest.json exists (framework-level data audit passed)")
@@ -385,10 +391,6 @@ def test_bootstrap_audit_catches_missing_metrics(tmp: Path):
     assert_true(
         any("report_metrics.json" in e for e in errors),
         "audit should flag missing report_metrics.json",
-    )
-    assert_true(
-        any("published_baseline_port" in e for e in errors),
-        "audit should flag missing SOTA port",
     )
 
 
@@ -884,13 +886,12 @@ def test_bootstrap_surfaces_data_deviations(tmp: Path):
         return "VERDICT: PASS"
 
     fake_make, _ = _install_mock_backend(
-        [w_data_with_deviation, w_papers, w_simple, w_port],
-        [r_pass, r_pass, r_pass, r_pass],
+        [w_data_with_deviation, w_papers, w_simple],
+        [r_pass, r_pass, r_pass],
     )
     br = bootstrap.run(
         tmp, max_retries=3, model=None,
         worker_timeout_sec=10, reviewer_timeout_sec=10,
-        total_budget_sec=0.001, sota_min=1,
         enable_reviewer_self_critique=False,
     )
     assert_eq(br.status, "OK", f"bootstrap status (errors={br.audit_errors})")
@@ -898,14 +899,78 @@ def test_bootstrap_surfaces_data_deviations(tmp: Path):
     print(f"  total deviations surfaced: {len(devs)}")
     for sp_name, d in devs:
         print(f"    [{sp_name}] {d['clause']}: {d['actual'][:40]}")
-    assert_true(len(devs) >= 2, "should see ≥2 deviations (data_prep + port)")
+    assert_true(len(devs) >= 1, "should see ≥1 deviation (data_prep)")
     assert_true(
         any(c == "8a/dtype" for _, d in devs for c in [d.get("clause")]),
         "data-prep dtype deviation should surface",
     )
+
+
+def test_audit_failure_cleans_up_new_node_and_reverts_existing(tmp: Path):
+    """When an audit fails, the new node's directory must be removed and
+    any 'helpful' file additions a worker made to existing nodes must be
+    reverted, so the next round sees a clean graph."""
+    print("\n[test] iterate audit failure → cleanup")
+    shutil.rmtree(tmp / "nodes", ignore_errors=True)
+    if (tmp / "_reservations.jsonl").exists():
+        (tmp / "_reservations.jsonl").unlink()
+    write_paper(tmp, 0, "p_seed", "Seed paper")
+    write_work(tmp, 1, "baseline", metrics={"mean_abs_err": 0.01, "bytes_per_element": 1.0})
+
+    # Worker creates a NEW work node at N=2 BUT also helpfully adds a
+    # 'notes.md' update to w1_baseline (audit violation), AND its own new
+    # node is missing report.zh.md (a hard contract failure).
+    def evil_worker(cwd: Path, prompt: str) -> str:
+        # Create the new node deliberately incomplete (no report.zh.md)
+        nd = cwd / "nodes" / "w2_attempt"
+        nd.mkdir(parents=True, exist_ok=True)
+        (nd / "code").mkdir(exist_ok=True)
+        (nd / "code" / "run.py").write_text("x")
+        (nd / "report.md").write_text("# r\n## 5. Results\nx\n")
+        (nd / "notes.md").write_text("n")
+        (nd / "report_metrics.json").write_text(
+            json.dumps({"mean_abs_err": 0.005, "bytes_per_element": 0.5})
+        )
+        (nd / "meta.json").write_text(json.dumps({
+            "node_id": "w2_attempt", "node_type": "work", "version_index": 2,
+            "parents": [], "action": "propose_work",
+        }))
+        # ... and "helpfully" add a file w1_baseline didn't have
+        # (the realistic case: worker patching a missing artefact in a
+        # parent node — e.g. a missing helper module).
+        (cwd / "nodes" / "w1_baseline" / "code" / "helpful_patch.py").write_text(
+            "# trying to fix what looks broken\n"
+        )
+        return "did the thing"
+
+    def reviewer_pass(cwd, prompt) -> str:
+        return "VERDICT: PASS"
+
+    fake_make, _ = _install_mock_backend([evil_worker], [reviewer_pass])
+    from autor.phases import review_loop as rl
+    rl.make_session = fake_make
+
+    rep = iterate.run(
+        tmp, rounds=1, max_retries=1, forced_add_paper_period=0,
+        worker_session_max_rounds=1, enable_reviewer_self_critique=False,
+    )
+    rr = rep.rounds[0]
+    print(f"  round status={rr.status} audit_errors={rr.audit_errors[:2] if rr.audit_errors else []}")
+    assert_eq(rr.status, "FAIL_AUDIT", "expected FAIL_AUDIT")
+    # The failing new node must be gone from disk
     assert_true(
-        any(c == "8d/calibration" for _, d in devs for c in [d.get("clause")]),
-        "port calibration deviation should surface",
+        not (tmp / "nodes" / "w2_attempt").exists(),
+        "audit-failed node directory should be removed",
+    )
+    # The helpful patch to w1_baseline must be reverted
+    assert_true(
+        not (tmp / "nodes" / "w1_baseline" / "code" / "helpful_patch.py").exists(),
+        "helpful patch added to existing node should be reverted",
+    )
+    # The original baseline files must still be intact
+    assert_true(
+        (tmp / "nodes" / "w1_baseline" / "report.md").is_file(),
+        "existing node's original files preserved",
     )
 
 
@@ -1128,6 +1193,7 @@ def main() -> int:
             test_data_prep_audit_rejects_silent_substitution(tmp)
             test_bootstrap_surfaces_data_deviations(tmp)
             test_self_critique_flips_pass_to_retry(tmp)
+            test_audit_failure_cleans_up_new_node_and_reverts_existing(tmp)
             test_iterate_round_mode_forces_add_paper_at_period(tmp)
             test_iterate_round_mode_period_0_disables(tmp)
             test_iterate_audit_catches_missing_metric_keys(tmp)

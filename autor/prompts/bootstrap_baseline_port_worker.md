@@ -63,11 +63,18 @@ nodes/w<<ASSIGNED_N>>_<paper_tag>_port/
 │   ├── <method>.py   # the actual port — the paper's named mechanism
 │   ├── README.md
 ├── <artifact files sec 8b requires>
-├── report.md
+├── report.md             # English (canonical)
+├── report.zh.md          # Chinese (same content, translated prose)
 ├── report_metrics.json   # populated by run.py
 ├── meta.json             # provenance=="published_baseline_port"
-└── notes.md              # honest documentation per sec 8d fidelity tiering
+├── notes.md              # English; honest documentation per sec 8d fidelity tiering
+└── notes.zh.md           # Chinese; same content as notes.md
 ```
+
+**Bilingual requirement**: every work-node port must ship `report.md`
+AND `report.zh.md` (and `notes.md` AND `notes.zh.md`). Same numbers,
+same structure, translated prose only. Missing either is an audit
+failure.
 
 `meta.json`:
 
